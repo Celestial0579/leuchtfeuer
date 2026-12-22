@@ -234,8 +234,10 @@ EFIVARS=$WROOT/sys/firmware/efi/efivars
 # daraus ins Live-System übernimmt (config als /etc/lf, home ins Home des Live-Benutzers), bleibt
 # über jeden Neustart. Nicht dabei sind die Protokolle und claude-home, das Home von lf-claude: Dort
 # kann Claude auch ohne root alles ändern, und nichts darin läuft mit mehr Rechten als lf-claude.
+# Dabei ist claude-cli: die aktualisierte CLI, die root gehört (CLAUDE_CLI_NEU in claude.sh). Sie
+# startet bei jedem späteren Start von Claude, und ändern kann sie nur root.
 PERSIST=$WROOT/persist
-PERSIST_DIRS=("$PERSIST"/config "$PERSIST"/home)
+PERSIST_DIRS=("$PERSIST"/config "$PERSIST"/home "$PERSIST"/claude-cli)
 # Entlädt einen Kernel für kexec (kexec_unload). perl-base gehört zu jedem Ubuntu, kexec-tools fehlt.
 PERL=/usr/bin/perl
 # Credentials je Dienst: systemd hängt sie beim Start unter CRED_DIR/DIENST ein (tmpfs oder ramfs).

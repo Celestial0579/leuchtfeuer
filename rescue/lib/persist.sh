@@ -232,7 +232,7 @@ persist_bind() {
 # persist_bind_claude   Das Home von Claude ($CLAUDE_HOME) kommt vom Speicher (claude-home).
 #   Beim ersten Mal werden ~/.claude, ~/.config/Claude und der Schlüsselbund des Live-Benutzers
 #   übernommen: Login (CLI und Desktop) und eigene CLAUDE.md aus der Zeit, als Claude als
-#   Live-Benutzer lief. Die aktualisierte CLI lädt Claude neu.
+#   Live-Benutzer lief. Die aktualisierte CLI lädt der Assistent neu (claude_cli_aktualisieren).
 persist_bind_claude() {
 	local h=$LF_PERSIST/claude-home d
 	if ! sudo test -d "$h"; then

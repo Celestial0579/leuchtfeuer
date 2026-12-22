@@ -8,22 +8,65 @@
 # --setting-sources user lädt Claude Code keine Projekt-Einstellungen. Die verwalteten
 # Einstellungen (/etc/claude-code) gelten weiter, das prüft der Selbsttest der ISO.
 #
+# Die Einstellungen des Benutzers (~/.claude/settings.json) liegen im Home von lf-claude auf dem
+# persistenten Speicher, und Claude kann sie selbst schreiben. Was dort Umgebungsvariablen setzt
+# oder ein Hilfsprogramm startet (KEYS_GESPERRT), bliebe auf dem Stick und wirkte bei jedem späteren
+# Kunden, etwa ANTHROPIC_BASE_URL auf einen fremden Rechner. Steht einer dieser Schlüssel darin,
+# startet Claude nicht.
+#
 # Die CLI selbst liegt in /usr/local/lib/lf/claude-cli (aus der ISO) oder, aktualisiert, in
-# ~/.local/bin/claude auf dem persistenten Speicher. Beide stehen nicht vor diesem Skript im PATH.
-# Die aktualisierte startet nur, wenn sie die Prüfung der Sperre bestanden hat (lf-claude-check,
-# einmal je Version). Sonst startet die CLI der ISO, die der Selbsttest der ISO geprüft hat.
+# CLI_NEU_DIR auf dem persistenten Speicher (claude_cli_aktualisieren in claude.sh). Dort gehört
+# alles root: Claude kann weder die CLI noch das Ergebnis ihrer Prüfung ändern. Eine CLI in
+# ~/.local/bin startet nicht mehr. Beide stehen nicht vor diesem Skript im PATH.
 set -u
 for a in "$@"; do
 	[[ $a == --setting-sources* ]] || continue
 	echo "claude: --setting-sources ist im Rettungssystem fest auf \"user\" gesetzt." >&2
 	exit 2
 done
-cli=/usr/local/lib/lf/claude-cli
-if [[ -x ${HOME:-}/.local/bin/claude ]]; then
-	if "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lf-claude-check" "$HOME/.local/bin/claude"; then
-		cli=$HOME/.local/bin/claude
-	else
-		echo "Gestartet wird die geprüfte Claude-Code-CLI aus der ISO." >&2
+
+# Die aktualisierte CLI (CLAUDE_CLI_NEU in claude.sh) und der Speicher, in dem sie liegt. Nie aus der
+# Umgebung.
+CLI_NEU_DIR=/persist/claude-cli
+CLI_NEU_TOP=/persist
+# Wem sie gehören müssen (root).
+CLI_NEU_UID=0
+KEYS_GESPERRT='["env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "fileSuggestion"]'
+
+# root_eigen PFAD   Gehören PFAD und jeder Ordner darüber bis CLI_NEU_TOP CLI_NEU_UID, ohne
+#   Schreibrecht für Gruppe und andere, und ist keiner davon eine Verknüpfung?
+root_eigen() {
+	local p=$1 u m
+	while :; do
+		[[ -e $p && ! -L $p ]] || return 1
+		read -r u m < <(stat -c '%u %a' -- "$p" 2>/dev/null) || return 1
+		[[ $u == "$CLI_NEU_UID" && $m =~ ^[0-7]+$ ]] || return 1
+		(((8#$m & 8#022) == 0)) || return 1
+		[[ $p == "$CLI_NEU_TOP" ]] && return 0
+		[[ $p == / || $p == . ]] && return 1
+		p=$(dirname -- "$p")
+	done
+}
+
+settings=${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}/settings.json
+if [[ -e $settings || -L $settings ]]; then
+	if ! gesperrt=$(jq -r --argjson g "$KEYS_GESPERRT" \
+		'if type == "object" then [keys_unsorted[] | select(. as $k | any($g[]; . == $k))] | join(", ") else error("kein Objekt") end' \
+		"$settings" 2>/dev/null); then
+		gesperrt="(die Datei ist kein lesbares JSON-Objekt)"
+	fi
+	if [[ -n $gesperrt ]]; then
+		printf 'claude: %s enthält %s.\n' "$settings" "$gesperrt" >&2
+		echo "Diese Einstellungen setzen Umgebungsvariablen oder starten Hilfsprogramme. Sie blieben auf dem Stick und wirkten bei jedem späteren Kunden. Claude startet erst, wenn sie entfernt sind:" >&2
+		printf '  sudo -u %s -H nano %s\n' "$(id -un)" "$settings" >&2
+		exit 2
 	fi
 fi
+
+cli=/usr/local/lib/lf/claude-cli
+if [[ -f $CLI_NEU_DIR/claude && -x $CLI_NEU_DIR/claude ]] && root_eigen "$CLI_NEU_DIR/claude" && root_eigen "$CLI_NEU_DIR/claude.ok"; then
+	cli=$CLI_NEU_DIR/claude
+fi
+# Die CLI aktualisiert sich nicht selbst ins Home von lf-claude: Von dort startet sie nicht mehr.
+export DISABLE_AUTOUPDATER=1
 exec "$cli" --setting-sources user "$@"

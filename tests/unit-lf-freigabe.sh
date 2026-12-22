@@ -1980,6 +1980,14 @@ mkdir -p "$W/persist/claude-home" && echo "# Platzhalter" >"$W/persist/claude-ho
 bash "$F" aus >"$T/out" 2>&1
 check "offen geblieben: Änderungen in config und home sind Rückstand, claude-home nicht" 'grep -qxF "Datei auf LF-DATA geändert: $W/persist/config/lf.conf" "$R" && grep -qxF "Ordner auf LF-DATA neu: $W/persist/home/.ssh" "$R" && grep -qxF "Datei auf LF-DATA neu: $W/persist/home/.ssh/authorized_keys" "$R" && ! grep -q claude-home "$R"'
 check "…: zuerst am Netzschalter ausschalten, danach der Hinweis auf LF-DATA mit den Pfaden; status zeigt beides" '[[ $(head -n 1 "$R") == "$FREI. Danach: Speicher LF-DATA geändert ($W/persist/config/lf.conf, $W/persist/home/.ssh/authorized_keys, $W/persist/home/.ssh): bleibt nach dem Ausschalten, vor dem nächsten Entsperren prüfen oder neu anlegen" ]] && neustart_n "$(head -n 1 "$R")"'
+# Die aktualisierte CLI auf dem Speicher gehört root und startet bei jedem späteren Start von Claude
+# (CLAUDE_CLI_NEU in claude.sh): Was eine Freigabe dort ablegt, ist Rückstand.
+reboot_sim
+bash "$F" an 30 >"$T/out" 2>&1
+mkdir -p "$W/persist/claude-cli" && printf '#!/bin/sh\n' >"$W/persist/claude-cli/claude"
+bash "$F" aus >"$T/out" 2>&1
+check "eine CLI in claude-cli auf LF-DATA ist Rückstand" 'grep -qxF "Datei auf LF-DATA neu: $W/persist/claude-cli/claude" "$R"'
+rm -rf "$W/persist/claude-cli"
 # Dazu eine Datei, die finalrd beim Ausschalten als root ausführte (Platzhalter): Der Hinweis auf
 # LF-DATA hängt an der Zeile zum Netzschalter.
 reboot_sim

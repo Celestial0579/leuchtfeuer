@@ -1,13 +1,13 @@
 # shellcheck shell=bash
 # Claude Code CLI und Claude Desktop im Rettungssystem.
 
-# /usr/local/bin/claude startet die CLI (aktualisiert aus ~/.local/bin oder die der ISO aus
+# /usr/local/bin/claude startet die CLI (aktualisiert aus CLAUDE_CLI_NEU oder die der ISO aus
 # /usr/local/lib/lf/claude-cli) immer ohne Projekt-Einstellungen.
 CLAUDE_CMD=/usr/local/bin/claude
 CLAUDE_CLI_ISO=/usr/local/lib/lf/claude-cli
 # Die CLI läuft als eigener Benutzer: ohne sudo (außer lf-lesen) und ohne Zugriff auf
-# Blockgeräte. Login, ~/.claude/CLAUDE.md und die aktualisierte CLI liegen in seinem Home, mit
-# persistentem Speicher dort unter claude-home (persist_bind_claude).
+# Blockgeräte. Login und ~/.claude/CLAUDE.md liegen in seinem Home, mit persistentem Speicher dort
+# unter claude-home (persist_bind_claude). Die aktualisierte CLI liegt nicht dort (CLAUDE_CLI_NEU).
 CLAUDE_USER=lf-claude
 CLAUDE_HOME=/var/lib/lf-claude
 # Claude Desktop: cage läuft als Live-Benutzer und legt seinen Wayland-Socket allein in
@@ -330,14 +330,126 @@ claude_scope() {
 	sudo systemd-run --scope --quiet --slice="$CLAUDE_SLICE" -- sudo -u "$CLAUDE_USER" -H "$@"
 }
 
-# Hält die CLI auf der Persistenz aktuell (im Hintergrund, Fehler sind egal). Eine neue Version
-# wird gleich danach geprüft (lf-claude-check), dann wartet der Techniker beim Start nicht darauf.
-# Nach einer Freigabe erst nach dem Neustart, wie Claude selbst (GHSA-874q-q3v7-m56v).
+# Die aktualisierte CLI liegt auf dem Speicher in einem Ordner, der root gehört (CLI_NEU_DIR in
+# /usr/local/bin/claude). Bis 12/2026 lud lf-claude sie selbst nach ~/.local/bin, und das Ergebnis der
+# Prüfung stand in seinem Home. Beides konnte Claude ändern: Eine eigene CLI samt Prüfmarke bliebe auf
+# dem Stick und liefe bei jedem späteren Kunden. Jetzt lädt der Assistent die stabile Fassung beim
+# Hersteller, nur wenn die Signatur des Manifests (Anthropic-Schlüssel CLAUDE_CLI_FPR, derselbe wie
+# im Build) und der sha256 der Datei passen, und legt sie als root ab. Nur eine Datei, die die
+# Prüfung der Sperre bestanden hat (lf-claude-check), heißt dort "claude". Nie aus der Umgebung.
+CLAUDE_CLI_NEU=/persist/claude-cli
+CLAUDE_CLI_QUELLE=https://downloads.claude.ai/claude-code-releases
+CLAUDE_CLI_SCHLUESSEL=/usr/share/keyrings/claude-desktop-archive-keyring.asc
+CLAUDE_CLI_FPR=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+
+# claude_cli_holen URL MAX DATEI   Lädt URL nur über https nach DATEI, höchstens MAX Bytes.
+claude_cli_holen() {
+	curl --proto '=https' --tlsv1.2 -fsS --max-time 900 --retry 2 --max-filesize "$2" -o "$3" "$1" || return 1
+	(($(wc -c <"$3") <= $2))
+}
+
+# claude_cli_signiert DATEN SIGNATUR   Ist SIGNATUR eine gültige Signatur von DATEN mit dem Schlüssel
+#   CLAUDE_CLI_FPR aus CLAUDE_CLI_SCHLUESSEL? Wie signiert in build/cli-fassung.sh.
+claude_cli_signiert() {
+	local g status
+	g=$(mktemp -d) || return 1
+	GNUPGHOME=$g gpg --batch --quiet --no-autostart --import "$CLAUDE_CLI_SCHLUESSEL" 2>/dev/null &&
+		status=$(GNUPGHOME=$g gpg --batch --no-autostart --status-fd 1 --verify "$2" "$1" 2>/dev/null)
+	local rc=$?
+	rm -rf "$g"
+	((rc == 0)) || return 1
+	grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" || return 1
+	! grep -qE '^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG) ' <<<"$status" || return 1
+	awk -v f="$CLAUDE_CLI_FPR" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $NF == f { ok = 1 } END { exit !ok }' <<<"$status"
+}
+
+# claude_cli_neuer A B   Ist die Fassung A (X.Y.Z) neuer als B?
+claude_cli_neuer() {
+	local -a a b
+	local i
+	IFS=. read -ra a <<<"$1"
+	IFS=. read -ra b <<<"$2"
+	for i in 0 1 2; do
+		((10#${a[i]} > 10#${b[i]})) && return 0
+		((10#${a[i]} < 10#${b[i]})) && return 1
+	done
+	return 1
+}
+
+# claude_cli_aktualisieren   Holt die stabile Fassung der CLI nach CLAUDE_CLI_NEU, wenn sie neuer ist
+#   als die der ISO, und lässt sie die Prüfung der Sperre bestehen. Ist die der ISO gleich alt oder
+#   neuer, wird eine ältere Aktualisierung entfernt. Eine Fassung, die die Prüfung nicht bestanden
+#   hat, wird nicht noch einmal geladen (claude.fail). Rückgabe 0, wenn nichts zu tun war oder die
+#   neue Fassung bereitliegt.
+claude_cli_aktualisieren() {
+	local d iso v sum ist fail rc=1
+	d=$(mktemp -d) || return 1
+	iso=$(claude_as "$CLAUDE_CLI_ISO" --version 2>/dev/null </dev/null | awk 'NR == 1 {print $1}')
+	if [[ ! $iso =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; then
+		log "Claude Code: Fassung der CLI der ISO nicht lesbar, keine Aktualisierung"
+	elif ! claude_cli_holen "$CLAUDE_CLI_QUELLE/stable" 64 "$d/stable"; then
+		log "Claude Code: stabile Fassung nicht abrufbar"
+	elif v=$(<"$d/stable") && [[ ! $v =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; then
+		log "Claude Code: Der Hersteller nennt keine Fassung X.Y.Z"
+	elif ! claude_cli_neuer "$v" "$iso"; then
+		# Die CLI der ISO ist aktuell. Eine ältere Aktualisierung auf dem Speicher gilt nicht mehr.
+		run sudo rm -f -- "$CLAUDE_CLI_NEU/claude" "$CLAUDE_CLI_NEU/claude.ok"
+		rc=0
+	elif ! claude_cli_holen "$CLAUDE_CLI_QUELLE/$v/manifest.json" 65536 "$d/manifest.json" ||
+		! claude_cli_holen "$CLAUDE_CLI_QUELLE/$v/manifest.json.sig" 8192 "$d/manifest.json.sig"; then
+		log "Claude Code $v: Manifest nicht abrufbar"
+	elif ! claude_cli_signiert "$d/manifest.json" "$d/manifest.json.sig"; then
+		log "Claude Code $v: Die Signatur des Manifests passt nicht zum Schlüssel $CLAUDE_CLI_FPR. Nicht geladen."
+	elif [[ $(jq -r '.version' "$d/manifest.json" 2>/dev/null) != "$v" ]] ||
+		! sum=$(jq -er '.platforms["linux-x64"].checksum' "$d/manifest.json" 2>/dev/null) || [[ ! $sum =~ ^[0-9a-f]{64}$ ]]; then
+		log "Claude Code $v: Das Manifest nennt nicht diese Fassung oder keinen sha256 für linux-x64"
+	else
+		ist=$(sed -n '1s/^sha256 //p' "$CLAUDE_CLI_NEU/claude.ok" 2>/dev/null)
+		fail=$(sed -n '1s/^sha256 //p' "$CLAUDE_CLI_NEU/claude.fail" 2>/dev/null)
+		if [[ $ist == "$sum" && -f $CLAUDE_CLI_NEU/claude ]]; then
+			rc=0
+		elif [[ $fail == "$sum" ]]; then
+			log "Claude Code $v hat die Prüfung der Sperre schon einmal nicht bestanden. Es bleibt bei der CLI der ISO."
+		elif ! claude_cli_holen "$CLAUDE_CLI_QUELLE/$v/linux-x64/claude" 629145600 "$d/claude"; then
+			log "Claude Code $v: Download gescheitert"
+		elif ! run sudo install -d -o root -g root -m 0755 "$CLAUDE_CLI_NEU" ||
+			! run sudo install -o root -g root -m 0755 -T -- "$d/claude" "$CLAUDE_CLI_NEU/claude.neu"; then
+			log "Claude Code $v: Ablage in $CLAUDE_CLI_NEU gescheitert"
+		elif [[ $(sha256sum "$CLAUDE_CLI_NEU/claude.neu" | cut -d' ' -f1) != "$sum" ]]; then
+			# Geprüft wird die Datei, die root gehört, nicht der Download.
+			log "Claude Code $v: sha256 passt nicht zum Manifest. Nicht übernommen."
+			run sudo rm -f -- "$CLAUDE_CLI_NEU/claude.neu"
+		else
+			log "Claude Code $v geladen (sha256 $sum, Manifest signiert). Prüfung der Sperre …"
+			if claude_as lf-claude-check --ohne-merken "$CLAUDE_CLI_NEU/claude.neu" >"$d/ergebnis" 2>&1 </dev/null; then
+				{ echo "sha256 $sum"; echo "Fassung $v"; date '+%F %T'; cat "$d/ergebnis"; } >"$d/claude.ok"
+				run sudo install -o root -g root -m 0644 -T -- "$d/claude.ok" "$CLAUDE_CLI_NEU/claude.neu.ok" &&
+					run sudo mv -f -T -- "$CLAUDE_CLI_NEU/claude.neu" "$CLAUDE_CLI_NEU/claude" &&
+					run sudo mv -f -T -- "$CLAUDE_CLI_NEU/claude.neu.ok" "$CLAUDE_CLI_NEU/claude.ok" &&
+					rc=0
+				((rc == 0)) && log "Claude Code $v: Prüfung der Sperre bestanden, startet ab jetzt"
+			else
+				{ echo "sha256 $sum"; echo "Fassung $v"; date '+%F %T'; cat "$d/ergebnis"; } >"$d/claude.fail"
+				run sudo install -o root -g root -m 0644 -T -- "$d/claude.fail" "$CLAUDE_CLI_NEU/claude.fail"
+				run sudo rm -f -- "$CLAUDE_CLI_NEU/claude.neu"
+				log "Claude Code $v: Prüfung der Sperre nicht bestanden. Es bleibt bei der bisherigen CLI."
+				grep -E '^(FEHLT|nicht prüfbar)' "$d/ergebnis" | head -n 8 | while IFS= read -r l; do log "  $l"; done
+			fi
+		fi
+	fi
+	rm -rf "$d"
+	return "$rc"
+}
+
+# Hält die CLI auf der Persistenz aktuell (im Hintergrund, Fehler sind egal): claude_cli_aktualisieren.
+# Nur ohne Freigabe seit dem Start (GHSA-874q-q3v7-m56v): Während einer Freigabe änderte der Assistent
+# sonst selbst, was das Ende der Freigabe auf dem Speicher als Rückstand prüft.
 claude_update_bg() {
 	claude_startbar || return 0
+	[[ $CLAUDE_FREIGABE_STAND == aus ]] || return 0
 	persist_is_open || return 0
 	is_online || return 0
-	(claude_as sh -c '"$1" install stable && lf-claude-check "$HOME/.local/bin/claude"' lf "$CLAUDE_CLI_ISO" >>"$LF_LOG" 2>&1 &)
+	(claude_cli_aktualisieren >/dev/null 2>&1 &)
 }
 
 # Datei mit dem aktuellen Zustand im Sitzungsverzeichnis. Sie heißt bewusst nicht CLAUDE.md:

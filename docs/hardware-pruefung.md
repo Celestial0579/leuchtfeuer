@@ -132,8 +132,8 @@ Nur mit Internet und eigenem Konto.
    Erwartet: Die Rückfrage nennt den Grund, „nicht mehr fragen“ gibt es nicht.
 3. **In der Shell in einem Ordner auf einem fremden Datenträger `claude` starten.** Der Ordner hat eine `.claude/settings.json` mit `{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}}`.
    Erwartet: Claude Code verbindet sich normal. Die Einstellung des Ordners gilt nicht.
-4. **Neue Version der CLI:** Mit persistentem Speicher startet beim nächsten Start eine Aktualisierung.
-   Erwartet: Vor dem ersten Start der neuen Version steht „Neue Version von Claude Code … wird geprüft“, danach „Bestanden.“. Das Ergebnis steht in `/var/lib/lf-claude/.local/state/lf/claude-check/`.
+4. **Neue Version der CLI:** Mit persistentem Speicher und Netz lädt der Assistent nach dem Start eine neuere stabile Fassung.
+   Erwartet: Im Protokoll steht „Claude Code … geladen (sha256 …, Manifest signiert)“ und danach „Prüfung der Sperre bestanden“. `/persist/claude-cli` enthält `claude` und `claude.ok`, beide gehören root. Claude kann dort nichts schreiben (`touch /persist/claude-cli/x` als Claude scheitert). Eine Datei `~/.claude/settings.json` mit `{"env": {}}` im Home von Claude: `claude` startet nicht und nennt `env`.
 5. **Rechte von Claude:** Claude fragen, als wer es läuft und was `sudo -l` zeigt.
    Erwartet: Benutzer `lf-claude`, sudo nur für `lf-lesen` und `lf-aufgabe`. `sudo dd`, `sudo mkfs` und `sudo -i` lehnt sudo ab. Die Statuszeile von Claude Code zeigt „Claude arbeitet mit lf-lesen und lf-aufgabe“.
 6. **Aufgaben selbständig:** Im Assistenten ein Ziel wählen und bestätigen, dann Claude bitten, eine kleine Testdisk zu retten und ein paar Dateien daraus aufs Ziel zu kopieren.
