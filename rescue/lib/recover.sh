@@ -486,6 +486,21 @@ image_pick_part() {
 # gibt die Optionen als Text in das Fenster lf-kopie.
 RSYNC_SAFE=(--no-devices --no-specials --no-owner --no-group --chmod=ug-s,go-w --filter=-x_security.capability)
 
+# copy_sanitize ORDNER   Macht eine Kopie, die nicht über rsync mit RSYNC_SAFE entstand, so harmlos wie
+#   eine mit RSYNC_SAFE. Der Midnight Commander kopiert als root und erhält dabei Besitzer, Setuid und
+#   Modus aus dem Kunden-Image. Danach gilt: keine Gerätedateien, Pipes und Sockets, alles unter
+#   ORDNER gehört root (chown nimmt Setuid, Setgid und Capabilities mit), kein Setuid/Setgid und kein
+#   Schreibrecht für Gruppe und andere. Auf exFAT und NTFS gibt es nichts davon: Besitzer und Rechte
+#   kommen dort aus den Optionen beim Einhängen.
+copy_sanitize() {
+	local d=$1
+	[[ -d $d && ! -L $d ]] || return 1
+	case $(target_fs) in exfat | ntfs* | fuseblk) return 0 ;; esac
+	run sudo find "$d" -xdev -mindepth 1 \( -type b -o -type c -o -type p -o -type s \) -delete
+	run sudo find "$d" -xdev -mindepth 1 -exec chown -h root:root -- {} +
+	run sudo chmod -R ug-s,go-w -- "$d"
+}
+
 # image_copy_files FALL IMAGE   Kopiert Dateien aus einer Partition des Images. Gibt es eine fertige
 #   reparierte Kopie (image_repair), steht sie zur Wahl. Ihre Partitionen hängen wie nach der
 #   Reparatur unter $LF_IMAGE_MNT/repair-<Partition> (#87).
@@ -523,7 +538,11 @@ image_copy_files() {
 		# Die Startzeile steht da, bevor rsync etwas ausgibt. Bei großen Quellen dauert das (#79).
 		tmux_run "lf-kopie" bash -c 'printf "%s\n" "Kopiere $2" "nach $3" "rsync zählt zuerst die Dateien, die Anzeige kommt danach. Protokoll: $4" ""; sudo rsync $1 --info=progress2 --ignore-errors "$2/" "$3/" 2>&1 | tee -a "$4"; echo; read -r -p "Fertig. Enter … " _' _ "$ropts" "$mp" "$dst" "$case/kopie.log"
 		;;
-	mc) sudo mc "$mp" "$dst" ;;
+	mc)
+		sudo mc "$mp" "$dst"
+		# mc erhält beim Kopieren als root Besitzer, Setuid und Modus. Danach wie RSYNC_SAFE.
+		copy_sanitize "$dst" || log "Dateien kopieren: $dst ließ sich nicht wie RSYNC_SAFE bereinigen"
+		;;
 	shell) (cd "$mp" && PS1="[lf image] \w \$ " bash --norc -i) ;;
 	esac
 }

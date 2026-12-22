@@ -59,6 +59,30 @@ check "kein Wort der Optionen enthält ein Leerzeichen (der Text wird im Fenster
 kopie ntfs3 exfat
 check "Ziel exFAT: wie bisher nur Inhalt und Zeiten" '[[ $OPTS == "-rt --modify-window=2" ]]'
 
+echo "Selbst auswählen (mc als root): danach wie RSYNC_SAFE:"
+# mc kopiert als root und erhält Besitzer, Setuid und Modus aus dem Image. Danach bereinigt
+# copy_sanitize die Kopie. sudo schreibt hier nur mit.
+mc_kopie() {
+	ZIEL_FS=$1
+	rm -f "$T/sudo-mc"
+	ui_menu() { echo mc; }
+	sudo() { printf '%s\n' "$*" >>"$T/sudo-mc"; }
+	image_copy_files "$T/fall" "$T/fall/image.img"
+	unset -f sudo
+	ui_menu() { echo all; }
+	MC=$(cat "$T/sudo-mc" 2>/dev/null)
+}
+mc_kopie ext4
+D="$T/fall/dateien/loop7p2"
+check "mc kopiert, danach: Gerätedateien, Pipes und Sockets entfernt" '[[ $(sed -n 1p "$T/sudo-mc") == "mc $T/mnt/loop7p2 $D" && $MC == *"find $D -xdev -mindepth 1 ( -type b -o -type c -o -type p -o -type s ) -delete"* ]]'
+check "… alles gehört root (chown nimmt Setuid und Capabilities), ohne Verknüpfungen zu folgen" '[[ $MC == *"find $D -xdev -mindepth 1 -exec chown -h root:root -- {} +"* ]]'
+check "… kein Setuid/Setgid, kein Schreibrecht für Gruppe und andere (wie --chmod in RSYNC_SAFE)" '[[ $MC == *"chmod -R ug-s,go-w -- $D"* ]] && [[ " ${RSYNC_SAFE[*]} " == *" --chmod=ug-s,go-w "* ]]'
+check "… und das erst nach mc" '[[ $(grep -n "^mc " "$T/sudo-mc" | cut -d: -f1) == 1 && $(wc -l <"$T/sudo-mc") == 4 ]]'
+for fs in exfat ntfs3 fuseblk; do
+	mc_kopie "$fs"
+	check "Ziel $fs: nur mc, nichts zu bereinigen (Rechte aus den Optionen beim Einhängen)" '[[ $MC == "mc $T/mnt/loop7p2 $D" ]]'
+done
+
 echo "Startzeile im Fenster lf-kopie (#79):"
 kopie ntfs3 ext4
 # Den Befehlstext so laufen lassen, wie tmux ihn startet. sudo ist eine Attrappe, die nur meldet.
