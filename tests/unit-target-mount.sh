@@ -36,7 +36,11 @@ sudo() {
 	case $1 in
 	mount | ntfs-3g) kernel_mount "$@" ;;
 	# Kann ein anderer Benutzer im Ziel schreiben? Bei ntfs3 je nach OTHERS_WRITE.
-	-u) [[ $* == "-u nobody -n test -w "* ]] && return $((1 - ${OTHERS_WRITE:-0})) ;;
+	-u)
+		[[ $* == "-u nobody -n test -w "* ]] && return $((1 - ${OTHERS_WRITE:-0}))
+		# Kann Claude (lf-claude) in einem der Ordner schreiben? Je nach CLAUDE_WRITE.
+		[[ $* == "-u lf-claude -n test -w "* ]] && return $((1 - ${CLAUDE_WRITE:-0}))
+		;;
 	umount)
 		((UMOUNT_OK)) || return 32
 		: >"$T/mounted"
@@ -174,6 +178,27 @@ echo /dev/sdy1 >"$T/source"
 UMOUNT_OK=0
 mount_part ext4
 check "eine andere Partition hängt dort und ist in Benutzung: Abbruch" '[[ $RC != 0 && $CALLS != *"mount -"* ]]'
+
+echo "Claude schreibt auf kein Ziel (Wurzel, LF, LF/claude):"
+# Die Ordner gibt es hier nicht wirklich: Die Attrappe nennt Wurzel und LF.
+target_claude_dirs() { printf '%s\n' "$LF_TARGET_MNT" "$LF_TARGET_MNT/LF"; }
+for fs in ext4 xfs btrfs; do
+	reset
+	mount_part "$fs"
+	check "$fs: Gruppe und andere verlieren das Schreibrecht auf Wurzel und LF" '[[ $RC == 0 && $CALLS == *"chmod go-w -- /mnt/lf-target"* && $CALLS == *"chmod go-w -- /mnt/lf-target/LF"* ]]'
+	check "$fs: danach wird als lf-claude geprüft" '[[ $CALLS == *"-u lf-claude -n test -w /mnt/lf-target"* ]]'
+done
+reset
+mount_part exfat
+check "exfat: kein chmod (Rechte kommen aus umask), geprüft wird trotzdem" '[[ $RC == 0 && $CALLS != *chmod* && $CALLS == *"-u lf-claude -n test -w /mnt/lf-target"* ]]'
+reset
+CLAUDE_WRITE=1 mount_part ext4
+check "kann lf-claude trotzdem schreiben (etwa als Besitzer): Ziel abgelehnt und ausgehängt" '[[ $RC != 0 && -z $OPTS && $CALLS == *"umount /mnt/lf-target"* && $LOG == *"Ziel abgelehnt: Claude (lf-claude)"* ]]'
+reset
+CLAUDE_WRITE=1 mount_part ntfs
+check "auch bei NTFS" '[[ $RC != 0 && -z $OPTS ]]'
+unset -f target_claude_dirs
+eval "$(sed -n '/^target_claude_dirs() {/,/^}/p' rescue/lib/target.sh)"
 
 echo "Über alle Fälle:"
 reset

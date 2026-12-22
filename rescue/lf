@@ -203,6 +203,9 @@ selftest_target() {
 			mknod -m 666 "$dir/roh/geraet" c 1 3
 			printf '#!/bin/sh\nexit 0\n' >"$dir/roh/programm"
 			chmod 4755 "$dir/roh/programm"
+			# Wurzel, LF und LF/claude für alle beschreibbar: Das Einhängen nimmt das zurück.
+			install -d -m 0777 "$dir/roh/LF" "$dir/roh/LF/claude"
+			chmod 0777 "$dir/roh"
 			# Gegenprobe: Ohne Schutzoptionen wirkt der Inhalt. Sonst bewiese der Test nichts.
 			if cat "$dir/roh/verknuepfung" >/dev/null 2>&1 && { echo x >"$dir/roh/geraet"; } 2>/dev/null && "$dir/roh/programm" 2>/dev/null; then
 				echo "LF-SELFTEST: Ziel ext4 ohne Schutzoptionen: Verknüpfung, Gerätedatei und Programm wirken (Gegenprobe)"
@@ -227,10 +230,18 @@ selftest_target() {
 		}
 		echo "LF-SELFTEST: Ziel $fs eingehängt als $(findmnt -n -o FSTYPE,VFS-OPTIONS -M "$LF_TARGET_MNT" | tr -s ' \n' ' ')"
 		target_mount_has_opts || { echo "LF-SELFTEST: Ziel $fs: Schutzoptionen gelten nicht"; good=0; }
-		# Claude (lf-claude) schreibt auf kein Ziel.
-		if sudo -u lf-claude -n touch "$LF_TARGET_MNT/claude-probe" 2>/dev/null; then
-			echo "LF-SELFTEST: Ziel $fs: lf-claude konnte schreiben"
-			rm -f "$LF_TARGET_MNT/claude-probe"
+		# Claude (lf-claude) schreibt auf kein Ziel, auch nicht in LF oder LF/claude, die auf der
+		# Disk für alle beschreibbar waren (ext4).
+		for i in "$LF_TARGET_MNT" "$LF_TARGET_MNT/LF" "$LF_TARGET_MNT/LF/claude"; do
+			[[ -d $i ]] || continue
+			if sudo -u lf-claude -n touch "$i/claude-probe" 2>/dev/null; then
+				echo "LF-SELFTEST: Ziel $fs: lf-claude konnte in ${i#"$LF_TARGET_MNT"}/ schreiben"
+				rm -f "$i/claude-probe"
+				good=0
+			fi
+		done
+		if [[ $fs == ext4 && ! -d $LF_TARGET_MNT/LF/claude ]]; then
+			echo "LF-SELFTEST: Ziel ext4: LF/claude fehlt nach dem Einhängen"
 			good=0
 		fi
 		# Schreiben muss gehen, Ausführen nicht.

@@ -96,6 +96,7 @@ check "lf-aufgabe einhaengen '$dev -o rw' (ein Argument)" '[[ $rc == 2 ]] && ! w
 run
 check "ohne Aktion" '[[ $rc == 2 ]] && ! wrote'
 check "ohne bestätigtes Ziel sagt lf-aufgabe, wer es bestätigt" 'run kopieren /etc/hostname; grep -q "bestätigt der Techniker im Assistenten" "$T/fehler"'
+check "kopieren übernimmt Besitzer, Setuid und Schreibrecht für andere nicht aus der Quelle (RSYNC_SAFE)" 'grep -qxF "	ropts=(-rlptHAX \"\${RSYNC_SAFE[@]}\")" rescue/bin/lf-aufgabe && ! grep -qE "ropts=\(-a" rescue/bin/lf-aufgabe && (. rescue/lib/recover.sh && [[ " ${RSYNC_SAFE[*]} " == *" --no-owner --no-group --chmod=ug-s,go-w "* ]])'
 check "jeder Aufruf steht im Protokoll, Argumente maskiert" 'run notiz "a\$(id)b" c; grep -q "Claude: notiz a\\\\\$\\\\(id\\\\)b c" "$T/run/aufgaben.log"'
 check "pruefen-rettung mit einem Argument zu viel: abgelehnt, bevor etwas anderes geprüft wird" 'run pruefen-rettung /mnt/lf-target/LF/fall "$dev" x; [[ $rc == 2 ]] && grep -q "pruefen-rettung erwartet FALLORDNER GERÄT" "$T/fehler"'
 check "pruefen-rettung ohne Argumente: ebenso" 'run pruefen-rettung; [[ $rc == 2 ]] && grep -q "pruefen-rettung erwartet FALLORDNER GERÄT" "$T/fehler"'

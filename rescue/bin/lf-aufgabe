@@ -294,7 +294,10 @@ kopieren)
 	src=$(image_src "$1") || exit 2
 	dst=$(claude_dir "${2:-$(basename "$src")}") || exit 2
 	install -d "$LF_TARGET_MNT/LF" "$LF_TARGET_MNT/LF/claude" "$dst" || fail "Kann $dst nicht anlegen."
-	ropts=(-aHAX --no-devices --no-specials)
+	# Wie -aHAX, aber Besitzer, Gruppe, Setuid/Setgid und Schreibrecht für Gruppe und andere
+	# kommen nicht aus der Quelle (RSYNC_SAFE in recover.sh). Sonst kopierte Claude einen Ordner
+	# mit 0777 oder der Benutzernummer von lf-claude und könnte danach selbst aufs Ziel schreiben.
+	ropts=(-rlptHAX "${RSYNC_SAFE[@]}")
 	case $(target_fs) in exfat | ntfs* | fuseblk) ropts=(-rt --modify-window=2) ;; esac
 	log "kopieren: $src -> $dst"
 	rsync "${ropts[@]}" --info=stats1 --ignore-errors -- "$src" "$dst/" 2>&1 | tee -a "$AUFGABEN_LOG"

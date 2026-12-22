@@ -99,8 +99,51 @@ target_mount_part() {
 	fi
 	case $fs in
 	ntfs | exfat) ;;
-	*) run sudo chown "$(id -u):$(id -g)" "$LF_TARGET_MNT" ;;
+	*)
+		run sudo chown "$(id -u):$(id -g)" "$LF_TARGET_MNT"
+		# Besitzer allein reicht nicht: Wurzel, LF und LF/claude können für alle beschreibbar
+		# mitkommen (0777). Claude (lf-claude) schriebe dann an lf-aufgabe vorbei aufs Ziel.
+		target_no_group_write
+		;;
 	esac
+	if target_claude_can_write; then
+		log "Ziel abgelehnt: Claude ($TARGET_CLAUDE_USER) kann auf $part schreiben (Wurzel, LF oder LF/claude)."
+		run sudo umount "$LF_TARGET_MNT"
+		return 1
+	fi
+}
+
+# Der Benutzer, als der Claude läuft (CLAUDE_USER in claude.sh). lf-aufgabe lädt claude.sh nicht.
+TARGET_CLAUDE_USER=lf-claude
+
+# target_claude_dirs   Die Ordner auf dem Ziel, in die lf-aufgabe für Claude schreibt: die Wurzel,
+#   LF und LF/claude, soweit es sie gibt. Verknüpfungen verfolgt das Ziel nicht (nosymfollow).
+target_claude_dirs() {
+	local d
+	for d in "$LF_TARGET_MNT" "$LF_TARGET_MNT/LF" "$LF_TARGET_MNT/LF/claude"; do
+		[[ -d $d && ! -L $d ]] && printf '%s\n' "$d"
+	done
+	return 0
+}
+
+# target_no_group_write   Nimmt Gruppe und anderen das Schreibrecht auf target_claude_dirs.
+target_no_group_write() {
+	local d
+	while IFS= read -r d; do
+		run sudo chmod go-w -- "$d"
+	done < <(target_claude_dirs)
+	return 0
+}
+
+# target_claude_can_write   Kann Claude in einem der target_claude_dirs schreiben? Auch als
+#   Besitzer, etwa wenn ein Ordner auf der Disk die Benutzernummer von lf-claude trägt.
+target_claude_can_write() {
+	local d
+	id "$TARGET_CLAUDE_USER" >/dev/null 2>&1 || return 1
+	while IFS= read -r d; do
+		sudo -u "$TARGET_CLAUDE_USER" -n test -w "$d" 2>/dev/null && return 0
+	done < <(target_claude_dirs)
+	return 1
 }
 
 target_fs() { findmnt -no FSTYPE "$LF_TARGET_MNT" 2>/dev/null; }
