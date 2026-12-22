@@ -47,12 +47,15 @@ kopie() {
 }
 
 echo "Optionen von rsync nach eingehängtem Dateisystem (#78):"
+SAFE="--no-devices --no-specials --no-owner --no-group --chmod=ug-s,go-w --filter=-x_security.capability"
 kopie ntfs3 ext4
-check "NTFS über ntfs3 auf ext4: ohne -A und -X" '[[ $OPTS == "-aH" ]]'
+check "NTFS über ntfs3 auf ext4: ohne -A und -X" '[[ $OPTS == "-rlptH $SAFE" ]]'
 kopie fuseblk ext4
-check "NTFS über ntfs-3g oder BitLocker (fuseblk) auf ext4: ohne -A und -X" '[[ $OPTS == "-aH" ]]'
+check "NTFS über ntfs-3g oder BitLocker (fuseblk) auf ext4: ohne -A und -X" '[[ $OPTS == "-rlptH $SAFE" ]]'
 kopie ext4 ext4
-check "ext4 auf ext4: mit ACLs und erweiterten Attributen wie bisher" '[[ $OPTS == "-aHAX" ]]'
+check "ext4 auf ext4: mit ACLs und erweiterten Attributen wie bisher" '[[ $OPTS == "-rlptHAX $SAFE" ]]'
+check "ohne Besitzer, Gerätedateien, Setuid, Schreibrecht für andere und Capabilities aus der Quelle" '[[ $OPTS != *-a* && $OPTS == *" --no-devices "* && $OPTS == *" --no-specials "* && $OPTS == *" --no-owner --no-group "* && $OPTS == *" --chmod=ug-s,go-w "* && $OPTS == *" --filter=-x_security.capability" ]]'
+check "kein Wort der Optionen enthält ein Leerzeichen (der Text wird im Fenster in Wörter zerlegt)" '[[ $(printf "%s\n" "${RSYNC_SAFE[@]}" | grep -c " ") == 0 ]]'
 kopie ntfs3 exfat
 check "Ziel exFAT: wie bisher nur Inhalt und Zeiten" '[[ $OPTS == "-rt --modify-window=2" ]]'
 
@@ -64,8 +67,8 @@ export -f sudo
 bash -c "$SKRIPT" _ "$OPTS" /quelle /ziel "$T/kopie.log" </dev/null >"$T/fenster" 2>&1
 unset -f sudo
 check "die erste Zeile nennt die Quelle, die zweite das Ziel" '[[ $(sed -n 1p "$T/fenster") == "Kopiere /quelle" && $(sed -n 2p "$T/fenster") == "nach /ziel" ]]'
-check "der Hinweis auf Dateiliste und Protokoll steht vor dem Aufruf von rsync" '(($(grep -n "zählt zuerst" "$T/fenster" | cut -d: -f1) < $(grep -n "^AUFRUF rsync -aH --info=progress2" "$T/fenster" | cut -d: -f1))) && grep -q "Protokoll: $T/kopie.log" "$T/fenster"'
-check "Pfade bleiben eigene Argumente von rsync" 'grep -qx "AUFRUF rsync -aH --info=progress2 --ignore-errors /quelle/ /ziel/" "$T/fenster"'
+check "der Hinweis auf Dateiliste und Protokoll steht vor dem Aufruf von rsync" '(($(grep -n "zählt zuerst" "$T/fenster" | cut -d: -f1) < $(grep -n "^AUFRUF rsync -rlptH $SAFE --info=progress2" "$T/fenster" | cut -d: -f1))) && grep -q "Protokoll: $T/kopie.log" "$T/fenster"'
+check "Pfade bleiben eigene Argumente von rsync" 'grep -qx "AUFRUF rsync -rlptH $SAFE --info=progress2 --ignore-errors /quelle/ /ziel/" "$T/fenster"'
 
 echo "Dateien aus der reparierten Kopie (#87):"
 # ui_menu beantwortet die Frage nach dem Image mit WAHL ("" bricht ab), jede andere mit "all".

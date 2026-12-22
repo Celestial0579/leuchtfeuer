@@ -477,6 +477,15 @@ image_pick_part() {
 	ui_menu "Partition wählen" "Welche Partition aus dem Image?" -- "${items[@]}"
 }
 
+# Optionen von rsync für Kopien aus einer Quelle auf das Ziel, als root (Assistent und lf-aufgabe).
+# Was im Kunden-Image steht, soll auf dem Ziel nichts bewirken, auch nicht, wenn die Ziel-Disk
+# später an einem anderen Rechner ohne nodev und nosuid hängt: keine Gerätedateien und Sockets,
+# Besitzer und Gruppe nicht aus der Quelle (die Dateien gehören root), kein Setuid/Setgid, kein
+# Schreibrecht für Gruppe und andere (auch nicht für lf-claude) und keine Capabilities
+# (security.capability, nur mit -X von Belang). Kein Wort enthält ein Leerzeichen: Der Assistent
+# gibt die Optionen als Text in das Fenster lf-kopie.
+RSYNC_SAFE=(--no-devices --no-specials --no-owner --no-group --chmod=ug-s,go-w --filter=-x_security.capability)
+
 # image_copy_files FALL IMAGE   Kopiert Dateien aus einer Partition des Images. Gibt es eine fertige
 #   reparierte Kopie (image_repair), steht sie zur Wahl. Ihre Partitionen hängen wie nach der
 #   Reparatur unter $LF_IMAGE_MNT/repair-<Partition> (#87).
@@ -501,12 +510,14 @@ image_copy_files() {
 	mkdir -p "$dst"
 	case $mode in
 	all)
-		local ropts="-aHAX"
+		# -rlpt statt -a und RSYNC_SAFE: Besitzer, Gerätedateien, Setuid und Capabilities aus dem
+		# Kunden-Image landen nicht auf dem Ziel.
+		local ropts="-rlptHAX ${RSYNC_SAFE[*]}"
 		# ntfs3 liefert Windows-Attribute wie $LXUID als erweiterte Attribute ohne Namensraum, auch für
 		# Dateien, die Linux angelegt hat. rsync kann sie auf dem Ziel nicht setzen und meldet für jede
 		# Datei einen Fehler (#78). Maßgeblich ist, was eingehängt ist: so zählen ntfs-3g und BitLocker
 		# (fuseblk) mit.
-		case $(findmnt -n -o FSTYPE -M "$mp" 2>/dev/null) in ntfs3 | ntfs | fuseblk) ropts="-aH" ;; esac
+		case $(findmnt -n -o FSTYPE -M "$mp" 2>/dev/null) in ntfs3 | ntfs | fuseblk) ropts="-rlptH ${RSYNC_SAFE[*]}" ;; esac
 		[[ $(target_fs) == exfat || $(target_fs) == ntfs* || $(target_fs) == fuseblk ]] && ropts="-rt --modify-window=2"
 		# $1 sind die Optionen von rsync (fester Text von oben) und werden mit Absicht in Wörter zerlegt.
 		# Die Startzeile steht da, bevor rsync etwas ausgibt. Bei großen Quellen dauert das (#79).
