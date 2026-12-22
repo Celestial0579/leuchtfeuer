@@ -306,6 +306,21 @@ ISO_LABEL="/dev/sda2 /dev/sdb /dev/sdb1"
 check "in den RAM geladen, zwei Disks mit dem Label: kein Boot-Stick" '! boot_disk >/dev/null && [[ -z $(boot_disk) ]]'
 CDROM="" ISO_LABEL=""
 check "kein Live-Medium, kein Label: kein Boot-Stick" '! boot_disk >/dev/null'
+# Die initrd nennt die Disk, auf der sie das geprüfte Live-Medium gefunden hat (LF_BOOT_DISK).
+LF_BOOT_ENV_ALT=$LF_BOOT_ENV
+LF_BOOT_ENV=$T/lf-boot.env
+printf 'LF_BOOT_DEV=/dev/sdb\nLF_BOOT_DISK=sdb\nLF_BOOT_DISKS=2\n' >"$LF_BOOT_ENV"
+CDROM=/dev/shm ISO_LABEL="/dev/sda2 /dev/sdb /dev/sdb1"
+check "in den RAM geladen, zwei Disks mit dem Label: die Disk laut initrd" '[[ $(boot_disk) == /dev/sdb ]]'
+CDROM=/dev/sdb1
+printf 'LF_BOOT_DISK=sda\n' >"$LF_BOOT_ENV"
+check "das eingehängte Live-Medium geht der initrd vor" '[[ $(boot_disk) == /dev/sdb ]]'
+CDROM=/dev/shm
+printf 'LF_BOOT_DISK=sdq\n' >"$LF_BOOT_ENV"
+check "eine Disk laut initrd, die kein Blockgerät ist, zählt nicht" '! boot_disk >/dev/null'
+printf 'LF_BOOT_DISK=../sdb\nLF_BOOT_DISK=/dev/sdb\n' >"$LF_BOOT_ENV"
+check "nur ein Name ohne Pfad zählt" '! boot_disk >/dev/null'
+LF_BOOT_ENV=$LF_BOOT_ENV_ALT
 
 # ---------------------------------------------------------------------------
 echo "Welche Partition ist der eigene Speicher:"

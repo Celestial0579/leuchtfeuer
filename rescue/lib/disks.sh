@@ -7,15 +7,24 @@ is_blockdev() { [[ -b $1 ]]; }
 # Gerät, von dem das Rettungssystem gestartet wurde (der Stick), z. B. /dev/sdb.
 #
 # Maßgeblich ist das eingehängte Live-Medium unter /cdrom: Von ihm läuft das System wirklich.
-# Das Label LEUCHTFEUER zählt nur, wenn /cdrom kein Gerät mehr ist (Start "in den RAM"), und nur,
-# wenn genau eine Disk es trägt. Ein Label kann jeder auf jede Disk schreiben: Eine fremde Disk
-# mit diesem Label gälte sonst als der Stick und ihre Partition LF-DATA als eigener Speicher.
+# Ist /cdrom kein Gerät mehr (Start "in den RAM"), zählt die Disk, auf der die initrd das geprüfte
+# Live-Medium gefunden hat (LF_BOOT_DISK in /run/lf-boot.env, casper-premount/lf_medium). Erst ohne
+# sie zählt das Label LEUCHTFEUER, und nur, wenn genau eine Disk es trägt. Ein Label kann jeder auf
+# jede Disk schreiben: Eine fremde Disk mit diesem Label gälte sonst als der Stick und ihre
+# Partition LF-DATA als eigener Speicher. Zwei Disks mit dem Label und kein Ergebnis der initrd:
+# kein Boot-Stick (Rückgabe 1). Wer den Stick ausschließen muss, lehnt dann ab (source_ok).
 boot_disk() {
-	local dev pk cand disks=()
+	local dev pk cand disks=() name
 	dev=$(findmnt -n -o SOURCE /cdrom 2>/dev/null | head -n1)
 	if [[ $dev == /dev/* ]] && is_blockdev "$dev"; then
 		pk=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n1)
 		if [[ -n $pk ]]; then echo "/dev/$pk"; else echo "$dev"; fi
+		return 0
+	fi
+	# Die initrd schreibt den Namen der Disk ohne /dev/ (disk_of in lf_medium).
+	name=$(sed -n 's/^LF_BOOT_DISK=\([a-z][a-z0-9]\{0,31\}\)$/\1/p' "$LF_BOOT_ENV" 2>/dev/null | head -n1)
+	if [[ -n $name ]] && is_blockdev "/dev/$name"; then
+		echo "/dev/$name"
 		return 0
 	fi
 	# Die ISO trägt das Label auf der ganzen Disk und auf ihrer ersten Partition. Gezählt werden

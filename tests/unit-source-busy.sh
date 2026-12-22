@@ -54,6 +54,10 @@ kill "$WRITER" "$READER" 2>/dev/null
 wait "$WRITER" "$READER" 2>/dev/null
 check "source_ok lehnt nbd (Overlay des Klons) und zram ab" '[[ $( (source_ok /dev/nbd0); echo "rc=$?") == *"Hilfsgerät"*"rc=2" && $( (source_ok /dev/zram0); echo "rc=$?") == *"rc=2" ]]'
 check "eine Disk ohne Schreibzugriff bleibt Quelle" '[[ $( (source_ok "$T/sdz"); echo "rc=$?") == "rc=0" ]]'
+check "der Stick selbst ist keine Quelle" '[[ $( (source_ok /dev/sdy); echo "rc=$?") == *"Leuchtfeuer-Stick"*"rc=2" ]]'
+boot_disk() { return 1; }
+check "ist der Stick nicht sicher zu erkennen, gibt es keine Quelle (fail closed)" '[[ $( (source_ok "$T/sdz"); echo "rc=$?") == *"nicht sicher zu erkennen"*"rc=2" ]]'
+boot_disk() { echo /dev/sdy; }
 
 echo "Suche ohne stat auf offene Dateien (#95):"
 # Zum Schreiben offen über eine Verknüpfung wie /dev/mapper/x: /proc zeigt den Kernelnamen.
