@@ -10,7 +10,9 @@
 #     sha256 aus diesem Manifest, geprüft an der Datei, die schon root gehört,
 #   - "claude" heißt im Ordner nur eine Datei, die die Prüfung der Sperre bestanden hat (claude.ok),
 #   - eine Fassung, die nicht bestanden hat, wird nicht noch einmal geladen (claude.fail),
-#   - während und nach einer Freigabe wird nichts geladen.
+#   - während und nach einer Freigabe wird nichts geladen, und kommt eine Freigabe während des
+#     Downloads oder der Prüfung, wird nichts mehr auf den Speicher geschrieben,
+#   - es läuft höchstens eine Aktualisierung (Sperrdatei mit flock).
 # Ohne Netz und ohne root: curl, gpg, sudo, claude_as und lf-claude-check sind Attrappen.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -37,6 +39,8 @@ while (($#)); do
 	esac
 done
 echo "$url" >>"$T/curl.log"
+# Mit FREIGABE_BEIM_DOWNLOAD schaltet der Techniker während des Downloads der CLI eine Freigabe ein.
+[[ -n ${FREIGABE_BEIM_DOWNLOAD:-} && $url == */linux-x64/claude ]] && echo "an bis 12:00" >"$T/freigabe"
 f="$T/netz/${url#https://downloads.claude.ai/}"
 [[ $url == https://downloads.claude.ai/* && -f $f ]] || exit 22
 cp "$f" "$out"
@@ -81,6 +85,16 @@ LF_LOG=$T/log
 CLAUDE_CLI_NEU=$T/persist/claude-cli
 CLAUDE_CLI_ISO=$T/iso-cli
 CLAUDE_CLI_SCHLUESSEL=$T/key.asc
+CLAUDE_CLI_SPERRE=$T/claude-cli.lock
+# Was lf-freigabe gerade meldet, steht in $T/freigabe (fehlt sie: aus). Gefragt wird bei jedem Aufruf neu.
+claude_freigabe_zustand() {
+	CLAUDE_FREIGABE_STAND=$(cat "$T/freigabe" 2>/dev/null || echo aus)
+	printf '%s\n' "$CLAUDE_FREIGABE_STAND"
+}
+# Ohne flock (etwa Git Bash unter Windows) nimmt die Attrappe die Sperre immer. Den Test der Sperre
+# gibt es dann nicht.
+FLOCK_ECHT=1
+command -v flock >/dev/null || { FLOCK_ECHT=0; flock() { return 0; }; }
 FPR=$CLAUDE_CLI_FPR
 FREMD=0123456789ABCDEF0123456789ABCDEF01234567
 printf 'haupt %s\n' "$FPR" >"$CLAUDE_CLI_SCHLUESSEL"
@@ -99,9 +113,11 @@ sudo() {
 	"${a[@]}"
 }
 claude_as() { "$@"; }
-# lf-claude-check: besteht, wenn PRUEFUNG=ok, und schreibt mit, welche Datei es prüfte.
+# lf-claude-check: besteht, wenn PRUEFUNG=ok, und schreibt mit, welche Datei es prüfte. Mit
+#   FREIGABE_BEI_PRUEFUNG schaltet der Techniker währenddessen eine Freigabe ein.
 lf-claude-check() {
 	echo "$*" >>"$T/pruefung.log"
+	[[ -n ${FREIGABE_BEI_PRUEFUNG:-} ]] && echo "an bis 12:00" >"$T/freigabe"
 	if [[ ${PRUEFUNG:-ok} == ok ]]; then echo "Kontrolle: ein lesender Befehl läuft"; return 0; fi
 	echo "FEHLT: blockdev --setrw wurde nicht vom Hook gesperrt"
 	return 1
@@ -175,6 +191,41 @@ check "nicht übernommen, die bisherige bleibt" '[[ $RC != 0 && $(cat "$N/claude
 check "claude.fail merkt sich die Fassung, das Protokoll nennt den Grund" '[[ $(sed -n 2p "$N/claude.fail") == "Fassung 2.1.360" ]] && grep -q "FEHLT: blockdev" "$T/log"'
 PRUEFUNG=nein lauf
 check "beim nächsten Mal wird sie nicht noch einmal geladen" '[[ $RC != 0 ]] && ! geladen && grep -q "schon einmal nicht bestanden" "$T/log"'
+
+echo "Eine Freigabe kommt, während die Aktualisierung läuft:"
+fassung 2.1.370 "CLI 370"
+FREIGABE_BEIM_DOWNLOAD=1 lauf
+rm -f "$T/freigabe"
+check "während des Downloads: nichts abgelegt, nichts geprüft, die bisherige CLI bleibt" '[[ $RC != 0 ]] && geladen && [[ $(cat "$N/claude") == "CLI 340" && ! -e $N/claude.neu && ! -e $T/pruefung.log ]] && ! grep -q "install" "$T/sudo.log" 2>/dev/null && grep -q "Während des Downloads kam eine Freigabe" "$T/log"'
+FREIGABE_BEI_PRUEFUNG=1 lauf
+rm -f "$T/freigabe"
+check "während der Prüfung: weder claude noch claude.ok noch claude.fail geändert" '[[ $RC != 0 && $(cat "$N/claude") == "CLI 340" && $(sed -n 1p "$N/claude.ok") == "sha256 $SUM340" && $(sed -n 2p "$N/claude.fail") == "Fassung 2.1.360" ]] && ! grep -q " mv " "$T/sudo.log" && grep -q "kam eine Freigabe" "$T/log"'
+FREIGABE_BEI_PRUEFUNG=1 PRUEFUNG=nein lauf
+rm -f "$T/freigabe"
+check "… auch wenn die Prüfung scheitert: kein claude.fail für diese Fassung" '[[ $RC != 0 && $(sed -n 2p "$N/claude.fail") == "Fassung 2.1.360" ]]'
+fassung 2.1.330 "CLI 330"
+echo "an bis 12:00" >"$T/freigabe"
+lauf
+rm -f "$T/freigabe"
+check "Freigabe an, die ISO ist aktuell: die bisherige Aktualisierung bleibt (kein rm auf dem Speicher)" '[[ $RC != 0 && -e $N/claude && -e $N/claude.ok ]] && ! grep -q " rm " "$T/sudo.log" 2>/dev/null'
+lauf
+check "ohne Freigabe danach wieder wie vorher" '[[ $RC == 0 && ! -e $N/claude && ! -e $N/claude.ok ]]'
+
+echo "Höchstens eine Aktualisierung zugleich:"
+if ((FLOCK_ECHT)); then
+	fassung 2.1.380 "CLI 380"
+	flock "$CLAUDE_CLI_SPERRE" sleep 3 &
+	SPERRER=$!
+	sleep 0.5
+	lauf
+	check "die Sperre ist belegt: nichts geladen, nichts abgelegt" '[[ $RC != 0 ]] && ! geladen && [[ ! -e $T/sudo.log ]] && grep -q "andere Aktualisierung" "$T/log"'
+	wait "$SPERRER"
+	lauf
+	check "danach läuft sie wieder" '[[ $RC == 0 && $(cat "$N/claude") == "CLI 380" ]]'
+else
+	echo "  --   übersprungen: flock fehlt auf diesem Rechner"
+fi
+check "die Sperre gilt dem ganzen Lauf" '[[ $(sed -n "/^claude_cli_aktualisieren() {/,/^}/p" rescue/lib/claude.sh | grep -c "flock -n") == 1 ]] && sed -n "/^claude_cli_aktualisieren() {/,/^}/p" rescue/lib/claude.sh | grep -q "claude_cli_laden"'
 
 echo "Wann im Hintergrund aktualisiert wird:"
 claude_cli_aktualisieren() { : >"$T/aktualisiert"; }

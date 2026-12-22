@@ -376,12 +376,39 @@ claude_cli_neuer() {
 	return 1
 }
 
+# claude_cli_frei   Darf die Aktualisierung jetzt auf den Speicher schreiben? Nur, solange keine
+#   Freigabe an ist und es seit dem Start keine gab (claude_freigabe_zustand fragt jedes Mal neu).
+#   Der Download dauert bis zu 900 s je Datei: Schaltet der Techniker währenddessen eine Freigabe
+#   ein, prüft deren Ende CLAUDE_CLI_NEU als Rückstand. Eine Änderung danach wäre ein Fehlalarm.
+claude_cli_frei() {
+	claude_freigabe_zustand >/dev/null
+	[[ $CLAUDE_FREIGABE_STAND == aus ]]
+}
+
+# Sperrdatei: Es läuft höchstens eine Aktualisierung (sonst teilten sich zwei Läufe claude.neu).
+CLAUDE_CLI_SPERRE=${LF_RUN:-/run/lf}/claude-cli.lock
+
 # claude_cli_aktualisieren   Holt die stabile Fassung der CLI nach CLAUDE_CLI_NEU, wenn sie neuer ist
 #   als die der ISO, und lässt sie die Prüfung der Sperre bestehen. Ist die der ISO gleich alt oder
 #   neuer, wird eine ältere Aktualisierung entfernt. Eine Fassung, die die Prüfung nicht bestanden
 #   hat, wird nicht noch einmal geladen (claude.fail). Rückgabe 0, wenn nichts zu tun war oder die
-#   neue Fassung bereitliegt.
+#   neue Fassung bereitliegt. Läuft schon eine Aktualisierung, Rückgabe 1 ohne etwas zu tun. Vor
+#   jedem Schreiben auf den Speicher wird die Freigabe neu geprüft (claude_cli_frei).
 claude_cli_aktualisieren() {
+	local lock rc=1
+	exec {lock}>>"$CLAUDE_CLI_SPERRE" || return 1
+	if flock -n "$lock"; then
+		claude_cli_laden
+		rc=$?
+	else
+		log "Claude Code: Eine andere Aktualisierung läuft noch."
+	fi
+	exec {lock}>&-
+	return "$rc"
+}
+
+# claude_cli_laden   Die Arbeit von claude_cli_aktualisieren, unter der Sperre.
+claude_cli_laden() {
 	local d iso v sum ist fail rc=1
 	d=$(mktemp -d) || return 1
 	iso=$(claude_as "$CLAUDE_CLI_ISO" --version 2>/dev/null </dev/null | awk 'NR == 1 {print $1}')
@@ -393,8 +420,12 @@ claude_cli_aktualisieren() {
 		log "Claude Code: Der Hersteller nennt keine Fassung X.Y.Z"
 	elif ! claude_cli_neuer "$v" "$iso"; then
 		# Die CLI der ISO ist aktuell. Eine ältere Aktualisierung auf dem Speicher gilt nicht mehr.
-		run sudo rm -f -- "$CLAUDE_CLI_NEU/claude" "$CLAUDE_CLI_NEU/claude.ok"
-		rc=0
+		if claude_cli_frei; then
+			run sudo rm -f -- "$CLAUDE_CLI_NEU/claude" "$CLAUDE_CLI_NEU/claude.ok"
+			rc=0
+		else
+			log "Claude Code: Freigabe an oder seit dem Start gewesen, der Speicher bleibt unverändert"
+		fi
 	elif ! claude_cli_holen "$CLAUDE_CLI_QUELLE/$v/manifest.json" 65536 "$d/manifest.json" ||
 		! claude_cli_holen "$CLAUDE_CLI_QUELLE/$v/manifest.json.sig" 8192 "$d/manifest.json.sig"; then
 		log "Claude Code $v: Manifest nicht abrufbar"
@@ -412,6 +443,8 @@ claude_cli_aktualisieren() {
 			log "Claude Code $v hat die Prüfung der Sperre schon einmal nicht bestanden. Es bleibt bei der CLI der ISO."
 		elif ! claude_cli_holen "$CLAUDE_CLI_QUELLE/$v/linux-x64/claude" 629145600 "$d/claude"; then
 			log "Claude Code $v: Download gescheitert"
+		elif ! claude_cli_frei; then
+			log "Claude Code $v: Während des Downloads kam eine Freigabe. Nichts abgelegt."
 		elif ! run sudo install -d -o root -g root -m 0755 "$CLAUDE_CLI_NEU" ||
 			! run sudo install -o root -g root -m 0755 -T -- "$d/claude" "$CLAUDE_CLI_NEU/claude.neu"; then
 			log "Claude Code $v: Ablage in $CLAUDE_CLI_NEU gescheitert"
@@ -421,13 +454,22 @@ claude_cli_aktualisieren() {
 			run sudo rm -f -- "$CLAUDE_CLI_NEU/claude.neu"
 		else
 			log "Claude Code $v geladen (sha256 $sum, Manifest signiert). Prüfung der Sperre …"
-			if claude_as lf-claude-check --ohne-merken "$CLAUDE_CLI_NEU/claude.neu" >"$d/ergebnis" 2>&1 </dev/null; then
+			# Mit einer Freigabe hat lf-claude volles sudo: Eine Prüfung der Sperre belegte dann nichts.
+			# Was schon abgelegt ist (claude.neu), bleibt liegen. Der nächste Lauf überschreibt es.
+			if ! claude_cli_frei; then
+				log "Claude Code $v: Während der Ablage kam eine Freigabe. Nicht geprüft, nicht übernommen."
+			elif claude_as lf-claude-check --ohne-merken "$CLAUDE_CLI_NEU/claude.neu" >"$d/ergebnis" 2>&1 </dev/null; then
 				{ echo "sha256 $sum"; echo "Fassung $v"; date '+%F %T'; cat "$d/ergebnis"; } >"$d/claude.ok"
-				run sudo install -o root -g root -m 0644 -T -- "$d/claude.ok" "$CLAUDE_CLI_NEU/claude.neu.ok" &&
+				if ! claude_cli_frei; then
+					log "Claude Code $v: Während der Prüfung kam eine Freigabe. Nicht übernommen."
+				elif run sudo install -o root -g root -m 0644 -T -- "$d/claude.ok" "$CLAUDE_CLI_NEU/claude.neu.ok" &&
 					run sudo mv -f -T -- "$CLAUDE_CLI_NEU/claude.neu" "$CLAUDE_CLI_NEU/claude" &&
-					run sudo mv -f -T -- "$CLAUDE_CLI_NEU/claude.neu.ok" "$CLAUDE_CLI_NEU/claude.ok" &&
+					run sudo mv -f -T -- "$CLAUDE_CLI_NEU/claude.neu.ok" "$CLAUDE_CLI_NEU/claude.ok"; then
 					rc=0
-				((rc == 0)) && log "Claude Code $v: Prüfung der Sperre bestanden, startet ab jetzt"
+					log "Claude Code $v: Prüfung der Sperre bestanden, startet ab jetzt"
+				fi
+			elif ! claude_cli_frei; then
+				log "Claude Code $v: Während der Prüfung kam eine Freigabe. Nicht übernommen."
 			else
 				{ echo "sha256 $sum"; echo "Fassung $v"; date '+%F %T'; cat "$d/ergebnis"; } >"$d/claude.fail"
 				run sudo install -o root -g root -m 0644 -T -- "$d/claude.fail" "$CLAUDE_CLI_NEU/claude.fail"
