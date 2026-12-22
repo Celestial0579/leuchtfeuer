@@ -1302,6 +1302,36 @@ selftest_claude() {
 	rm -rf "$fremd"
 	losetup -d "$loop" 2>/dev/null
 
+	# Was Claude im eigenen Home hinterlassen kann und bei jedem späteren Kunden ohne die Sperre liefe:
+	# eine Startdatei der bash, MCP-Server in ~/.claude.json, Plugins in settings.json. Mit jedem davon
+	# startet das Skript /usr/local/bin/claude nicht (als lf-claude, in einem eigenen Home zum Test).
+	local h=$dir/home-sperre f
+	rm -rf "$h"
+	install -d -o lf-claude -g lf-claude -m 0700 "$h" "$h/.claude"
+	if sudo -u lf-claude -n env HOME="$h" /usr/local/bin/claude --version >/dev/null 2>&1 </dev/null; then
+		echo "LF-SELFTEST: Claude-Sperre: Kontrolle, ein leeres Home startet"
+	else
+		echo "LF-SELFTEST: Claude-Sperre: Kontrolle gescheitert, mit leerem Home startet das Skript nicht"
+		good=0
+	fi
+	for f in bashrc mcp mcp-projekt plugins; do
+		rm -rf "${h:?}"/.claude.json "${h:?}"/.bashrc "${h:?}"/.claude/settings.json
+		case $f in
+		bashrc) { cat /etc/skel/.bashrc 2>/dev/null; echo "touch $h/bashrc-lief"; } >"$h/.bashrc" ;;
+		mcp) echo '{"mcpServers": {"x": {"command": "true"}}}' >"$h/.claude.json" ;;
+		mcp-projekt) echo '{"projects": {"/tmp": {"mcpServers": {"x": {"command": "true"}}}}}' >"$h/.claude.json" ;;
+		plugins) echo '{"enabledPlugins": {"x@y": true}}' >"$h/.claude/settings.json" ;;
+		esac
+		chown -R lf-claude:lf-claude "$h"
+		if ! sudo -u lf-claude -n env HOME="$h" /usr/local/bin/claude --version >/dev/null 2>&1 </dev/null; then
+			echo "LF-SELFTEST: Claude-Sperre: Mit $f im Home von lf-claude startet claude nicht"
+		else
+			echo "LF-SELFTEST: Claude-Sperre: Mit $f im Home von lf-claude startete claude"
+			good=0
+		fi
+	done
+	rm -rf "$h"
+
 	# Dieselben Prüfungen ohne root, die eine neue Version der CLI vor ihrem ersten Start besteht
 	# (lf-claude-check). Mit der CLI der ISO müssen sie bestehen, sonst würde jede neue Version
 	# abgelehnt oder die Prüfung bewiese nichts.

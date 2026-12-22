@@ -19,6 +19,7 @@
   "allowManagedPermissionRulesOnly": true,
   "allowManagedHooksOnly": true,
   "strictPluginOnlyCustomization": true,
+  "strictKnownMarketplaces": [],
   "claudeMdExcludes": [
     "/mnt/**",
     "/media/**",

@@ -9,10 +9,17 @@
 # Einstellungen (/etc/claude-code) gelten weiter, das prüft der Selbsttest der ISO.
 #
 # Die Einstellungen des Benutzers (~/.claude/settings.json) liegen im Home von lf-claude auf dem
-# persistenten Speicher, und Claude kann sie selbst schreiben. Was dort Umgebungsvariablen setzt
-# oder ein Hilfsprogramm startet (KEYS_GESPERRT), bliebe auf dem Stick und wirkte bei jedem späteren
-# Kunden, etwa ANTHROPIC_BASE_URL auf einen fremden Rechner. Steht einer dieser Schlüssel darin,
-# startet Claude nicht.
+# persistenten Speicher, und Claude kann sie selbst schreiben. Was dort Umgebungsvariablen setzt,
+# ein Hilfsprogramm startet oder Plugins und ihre Quellen einschaltet (KEYS_GESPERRT), bliebe auf dem
+# Stick und wirkte bei jedem späteren Kunden, etwa ANTHROPIC_BASE_URL auf einen fremden Rechner oder
+# der MCP-Server eines Plugins. Steht einer dieser Schlüssel darin, startet Claude nicht.
+#
+# Dasselbe gilt für zwei weitere Wege im selben Home, auf denen Claude Programme hinterlassen kann,
+# die später ohne die Sperre (lf-claude-guard) laufen:
+#   - MCP-Server in ~/.claude.json (mcpServers, auch je Projekt unter projects). Claude Code startet
+#     sie beim Start.
+#   - Die Startdateien der bash (BASH_DATEIEN). Claude Code lädt ~/.bashrc in die Shell seines
+#     Bash-Werkzeugs. Für lf-claude gilt nur, was /etc/skel vorgibt, oder nichts.
 #
 # Die CLI selbst liegt in /usr/local/lib/lf/claude-cli (aus der ISO) oder, aktualisiert, in
 # CLI_NEU_DIR auf dem persistenten Speicher (claude_cli_aktualisieren in claude.sh). Dort gehört
@@ -31,7 +38,11 @@ CLI_NEU_DIR=/persist/claude-cli
 CLI_NEU_TOP=/persist
 # Wem sie gehören müssen (root).
 CLI_NEU_UID=0
-KEYS_GESPERRT='["env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "fileSuggestion"]'
+KEYS_GESPERRT='["env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "fileSuggestion", "enabledPlugins", "extraKnownMarketplaces"]'
+# Der Benutzer, als der Claude läuft (CLAUDE_USER in claude.sh), und die Vorlage für sein Home.
+CLAUDE_BENUTZER=lf-claude
+SKEL=/etc/skel
+BASH_DATEIEN=(.bashrc .bash_profile .bash_login .profile .bash_logout)
 
 # root_eigen PFAD   Gehören PFAD und jeder Ordner darüber bis CLI_NEU_TOP CLI_NEU_UID, ohne
 #   Schreibrecht für Gruppe und andere, und ist keiner davon eine Verknüpfung?
@@ -57,10 +68,41 @@ if [[ -e $settings || -L $settings ]]; then
 	fi
 	if [[ -n $gesperrt ]]; then
 		printf 'claude: %s enthält %s.\n' "$settings" "$gesperrt" >&2
-		echo "Diese Einstellungen setzen Umgebungsvariablen oder starten Hilfsprogramme. Sie blieben auf dem Stick und wirkten bei jedem späteren Kunden. Claude startet erst, wenn sie entfernt sind:" >&2
+		echo "Diese Einstellungen setzen Umgebungsvariablen, starten Hilfsprogramme oder schalten Plugins ein. Sie blieben auf dem Stick und wirkten bei jedem späteren Kunden. Claude startet erst, wenn sie entfernt sind:" >&2
 		printf '  sudo -u %s -H nano %s\n' "$(id -un)" "$settings" >&2
 		exit 2
 	fi
+fi
+
+# MCP-Server in ~/.claude.json: für alle Projekte (mcpServers) und je Projekt (projects.*.mcpServers).
+konfig=${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}}/.claude.json
+if [[ -e $konfig || -L $konfig ]]; then
+	if ! mcp=$(jq -r 'if type == "object" then
+			[(.mcpServers // {} | objects | keys[]), (.projects // {} | objects | .[] | objects | .mcpServers // {} | objects | keys[])]
+			| unique | join(", ")
+		else error("kein Objekt") end' "$konfig" 2>/dev/null); then
+		mcp="(die Datei ist kein lesbares JSON-Objekt)"
+	fi
+	if [[ -n $mcp ]]; then
+		printf 'claude: %s nennt MCP-Server: %s.\n' "$konfig" "$mcp" >&2
+		echo "Claude Code startet sie beim Start, ohne die Sperre. Sie blieben auf dem Stick und liefen bei jedem späteren Kunden. Claude startet erst, wenn sie entfernt sind:" >&2
+		printf '  sudo -u %s -H nano %s\n' "$(id -un)" "$konfig" >&2
+		exit 2
+	fi
+fi
+
+# Startdateien der bash im Home von lf-claude: nur die Vorlage aus /etc/skel oder keine.
+if [[ $(id -un) == "$CLAUDE_BENUTZER" ]]; then
+	for f in "${BASH_DATEIEN[@]}"; do
+		p=${HOME:-/nonexistent}/$f
+		[[ -e $p || -L $p ]] || continue
+		if [[ -L $p || ! -f $p ]] || ! cmp -s -- "$p" "$SKEL/$f"; then
+			printf 'claude: %s ist nicht die Vorlage aus %s.\n' "$p" "$SKEL" >&2
+			echo "Claude Code lädt die Startdateien der bash in die Shell seines Bash-Werkzeugs. Was dort steht, bliebe auf dem Stick und liefe bei jedem späteren Kunden ohne die Sperre. Claude startet erst, wenn die Datei entfernt ist. Ansehen und entfernen:" >&2
+			printf '  sudo cat -v -- %s\n  sudo rm -- %s\n' "$p" "$p" >&2
+			exit 2
+		fi
+	done
 fi
 
 cli=/usr/local/lib/lf/claude-cli

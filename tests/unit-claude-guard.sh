@@ -557,6 +557,7 @@ check "der Auto-Modus ist abgeschaltet: Über Befehle entscheidet der Techniker,
 check "Hooks kommen nur aus dem Rettungssystem, nicht aus einem Projektordner" '[[ $(jq -r ".allowManagedHooksOnly" "$SETTINGS") == true ]]'
 check "Erlaubnis-Regeln gelten nur aus dem Rettungssystem: Keine Regel von außen schaltet eine Rückfrage ab" '[[ $(jq -r ".allowManagedPermissionRulesOnly" "$SETTINGS") == true ]]'
 check "Skills, Agenten und MCP-Server kommen nur aus dem Rettungssystem, nicht aus einem Projektordner" '[[ $(jq -r ".strictPluginOnlyCustomization" "$SETTINGS") == true ]]'
+check "keine Plugin-Quelle (Marketplace) lässt sich hinzufügen: Plugins kämen sonst samt MCP-Servern dazu" '[[ $(jq -c ".strictKnownMarketplaces" "$SETTINGS") == "[]" ]]'
 check "eine CLAUDE.md unter den Einhängepunkten /mnt, /media und /run/media wird nicht geladen" '[[ $(jq -c ".claudeMdExcludes | sort" "$SETTINGS") == "[\"/media/**\",\"/mnt/**\",\"/run/media/**\"]" ]]'
 check "der Assistent hängt Ziel und Images unter /mnt ein, also unter einem ausgeschlossenen Pfad" 'grep -q "^LF_TARGET_MNT=\"/mnt/" rescue/lib/common.sh && grep -q "^LF_IMAGE_MNT=\"/mnt/" rescue/lib/common.sh'
 check "keine Regel erlaubt etwas von selbst" '[[ $(jq -r ".permissions.allow // [] | length" "$SETTINGS") == 0 ]]'

