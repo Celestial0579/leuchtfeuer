@@ -244,6 +244,19 @@ selftest_target() {
 			echo "LF-SELFTEST: Ziel ext4: LF/claude fehlt nach dem Einhängen"
 			good=0
 		fi
+		# Tiefer im Ziel ein Ordner, in den alle schreiben dürfen (etwa aus einer Kopie einer älteren
+		# Version mit -aHAX): Die Prüfung beim Einhängen (target_claude_can_write) muss ihn finden.
+		if [[ $fs == ext4 ]]; then
+			mkdir -p "$LF_TARGET_MNT/LF/alt/dateien"
+			chmod 0777 "$LF_TARGET_MNT/LF/alt/dateien"
+			if target_claude_can_write >/dev/null; then
+				echo "LF-SELFTEST: Ziel ext4: Ein für alle beschreibbarer Ordner tiefer im Ziel wird erkannt"
+			else
+				echo "LF-SELFTEST: Ziel ext4: Ein für alle beschreibbarer Ordner tiefer im Ziel wird nicht erkannt"
+				good=0
+			fi
+			rm -rf "$LF_TARGET_MNT/LF/alt"
+		fi
 		# Schreiben muss gehen, Ausführen nicht.
 		printf '#!/bin/sh\nexit 0\n' >"$LF_TARGET_MNT/neu" || { echo "LF-SELFTEST: Ziel $fs: nicht beschreibbar"; good=0; }
 		chmod 755 "$LF_TARGET_MNT/neu" 2>/dev/null

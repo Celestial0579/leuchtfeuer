@@ -29,9 +29,12 @@ target_mount_raw() {
 		# ntfs3 wendet umask nur auf Dateien an, die nach dem Einhängen entstehen. Was schon auf
 		# der Disk liegt, auch das Wurzelverzeichnis, kann für alle beschreibbar bleiben. Dann wird
 		# mit ntfs-3g eingehängt, das die Maske auf alles anwendet. Andere Benutzer, auch Claude
-		# (lf-claude), schreiben so nie aufs Ziel.
+		# (lf-claude), schreiben so nie aufs Ziel. Geprüft wird die Wurzel und, als lf-claude, der
+		# ganze Baum (target_claude_can_write).
 		if run sudo mount -t ntfs3 -o "$opts,$own" "$part" "$LF_TARGET_MNT"; then
-			target_others_can_write || return 0
+			if ! target_others_can_write && ! target_claude_can_write >/dev/null; then
+				return 0
+			fi
 			log "ntfs3: $LF_TARGET_MNT ist für andere Benutzer beschreibbar, Wechsel zu ntfs-3g"
 			run sudo umount "$LF_TARGET_MNT" || return 1
 		fi
@@ -106,8 +109,9 @@ target_mount_part() {
 		target_no_group_write
 		;;
 	esac
-	if target_claude_can_write; then
-		log "Ziel abgelehnt: Claude ($TARGET_CLAUDE_USER) kann auf $part schreiben (Wurzel, LF oder LF/claude)."
+	local why
+	if why=$(target_claude_can_write); then
+		log "Ziel abgelehnt: Claude ($TARGET_CLAUDE_USER) kann auf $part an lf-aufgabe vorbei schreiben: $why"
 		run sudo umount "$LF_TARGET_MNT"
 		return 1
 	fi
@@ -135,14 +139,54 @@ target_no_group_write() {
 	return 0
 }
 
-# target_claude_can_write   Kann Claude in einem der target_claude_dirs schreiben? Auch als
-#   Besitzer, etwa wenn ein Ordner auf der Disk die Benutzernummer von lf-claude trägt.
+# Wie lange die Suche nach Beschreibbarem auf dem Ziel höchstens dauert (Sekunden). Ein wieder
+# verwendetes Ziel kann viele Dateien tragen. Reicht die Zeit nicht, wird das Ziel abgelehnt.
+TARGET_SCAN_TIMEOUT=${TARGET_SCAN_TIMEOUT:-600}
+
+# target_claude_can_write   Kann Claude (lf-claude) irgendwo auf dem Ziel schreiben oder Rechte
+#   ändern, an lf-aufgabe vorbei? Rückgabe 0 und auf der Ausgabe der Grund, sonst 1.
+#   Geprüft wird als lf-claude: zuerst Wurzel, LF und LF/claude (test -w, auch über ACLs), dann der
+#   ganze Baum unter der Wurzel (find -xdev). Zählt jeder Ordner und jede Datei, die lf-claude
+#   beschreiben kann oder die ihm gehört (der Besitzer kann die Rechte selbst ändern). Das betrifft
+#   tiefer liegende Ordner mit 0777 oder Dateien mit der Benutzernummer von lf-claude, etwa aus
+#   Kopien älterer Versionen (-aHAX) oder von einem wieder verwendeten Ziel. Gerätedateien,
+#   Verknüpfungen und Pipes zählen nicht: Das Ziel hängt mit nodev und nosymfollow. Ein Ordner,
+#   den lf-claude durchsuchen, aber nicht lesen kann (etwa 0711), zählt auch: Was darin liegt,
+#   sieht find nicht, Claude erreicht es aber über den Namen.
+#   Lässt sich das nicht prüfen (sudo als lf-claude scheitert, die Zeit reicht nicht), gilt das
+#   Ziel als beschreibbar (fail closed).
 target_claude_can_write() {
-	local d
+	local d hit rc
 	id "$TARGET_CLAUDE_USER" >/dev/null 2>&1 || return 1
 	while IFS= read -r d; do
-		sudo -u "$TARGET_CLAUDE_USER" -n test -w "$d" 2>/dev/null && return 0
+		if sudo -u "$TARGET_CLAUDE_USER" -n test -w "$d" 2>/dev/null; then
+			printf '%s\n' "${d//[^[:print:]]/?}"
+			return 0
+		fi
 	done < <(target_claude_dirs)
+	if ! sudo -u "$TARGET_CLAUDE_USER" -n true 2>/dev/null; then
+		echo "nicht prüfbar, sudo als $TARGET_CLAUDE_USER scheitert"
+		return 0
+	fi
+	# find endet mit 1, wenn es einen Ordner nicht lesen kann (lost+found, 0700). Das ist kein
+	# Fehler: In einen solchen Ordner kommt auch Claude nicht hinein.
+	hit=$(sudo -u "$TARGET_CLAUDE_USER" -n timeout "$TARGET_SCAN_TIMEOUT" find "$LF_TARGET_MNT" -xdev \
+		\( \( -type d -o -type f \) \( -writable -o -user "$TARGET_CLAUDE_USER" \) -o -type d -executable ! -readable \) \
+		-print -quit 2>/dev/null)
+	rc=$?
+	if [[ -n $hit ]]; then
+		hit=${hit//[^[:print:]]/?}
+		printf '%s\n' "${hit:0:300}"
+		return 0
+	fi
+	if ((rc == 124 || rc == 137)); then
+		echo "nicht prüfbar, die Suche brauchte länger als $TARGET_SCAN_TIMEOUT s"
+		return 0
+	fi
+	if ((rc != 0 && rc != 1)); then
+		echo "nicht prüfbar, find endete mit $rc"
+		return 0
+	fi
 	return 1
 }
 

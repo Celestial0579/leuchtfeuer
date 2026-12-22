@@ -40,6 +40,14 @@ sudo() {
 		[[ $* == "-u nobody -n test -w "* ]] && return $((1 - ${OTHERS_WRITE:-0}))
 		# Kann Claude (lf-claude) in einem der Ordner schreiben? Je nach CLAUDE_WRITE.
 		[[ $* == "-u lf-claude -n test -w "* ]] && return $((1 - ${CLAUDE_WRITE:-0}))
+		# Klappt sudo als lf-claude? Nur mit CLAUDE_SUDO_FAIL=1 nicht.
+		[[ $* == "-u lf-claude -n true" ]] && return "${CLAUDE_SUDO_FAIL:-0}"
+		# Die Suche als lf-claude im ganzen Ziel: Treffer laut CLAUDE_FIND, Rückgabe laut CLAUDE_FIND_RC.
+		if [[ $* == "-u lf-claude -n timeout "*" find /mnt/lf-target -xdev "* ]]; then
+			[[ -n ${CLAUDE_FIND:-} ]] && printf '%s\n' "$CLAUDE_FIND"
+			return "${CLAUDE_FIND_RC:-0}"
+		fi
+		return 1
 		;;
 	umount)
 		((UMOUNT_OK)) || return 32
@@ -197,6 +205,32 @@ check "kann lf-claude trotzdem schreiben (etwa als Besitzer): Ziel abgelehnt und
 reset
 CLAUDE_WRITE=1 mount_part ntfs
 check "auch bei NTFS" '[[ $RC != 0 && -z $OPTS ]]'
+
+echo "Claude schreibt auch tiefer im Ziel nicht (ganzer Baum, als lf-claude):"
+reset
+mount_part ext4
+check "nach Wurzel und LF wird der ganze Baum als lf-claude durchsucht, mit Zeitgrenze" '[[ $RC == 0 && $CALLS == *"-u lf-claude -n timeout $TARGET_SCAN_TIMEOUT find /mnt/lf-target -xdev "*"-writable -o -user lf-claude"*"-print -quit"* ]]'
+check "die Suche sieht nur Ordner und Dateien (keine Gerätedateien, Verknüpfungen) und Ordner ohne Leserecht" '[[ $CALLS == *"( ( -type d -o -type f ) ( -writable -o -user lf-claude ) -o -type d -executable ! -readable )"* ]]'
+for f in "/mnt/lf-target/LF/claude/alt" "/mnt/lf-target/LF/2026-01-01_x_1/dateien/a.txt"; do
+	reset
+	CLAUDE_FIND=$f mount_part ext4
+	check "ein beschreibbarer Ordner oder eine Datei von lf-claude tiefer im Ziel ($f): Ziel abgelehnt und ausgehängt" '[[ $RC != 0 && -z $OPTS && $CALLS == *"umount /mnt/lf-target"* && $LOG == *"Ziel abgelehnt: Claude (lf-claude)"*"$f"* ]]'
+done
+reset
+CLAUDE_FIND_RC=1 mount_part ext4
+check "find endet mit 1 (ein Ordner nicht lesbar, etwa lost+found), ohne Treffer: Ziel gilt" '[[ $RC == 0 && -n $OPTS ]]'
+reset
+CLAUDE_FIND_RC=124 mount_part ext4
+check "die Zeit reicht nicht: Ziel abgelehnt (fail closed)" '[[ $RC != 0 && -z $OPTS && $LOG == *"länger als"* ]]'
+reset
+CLAUDE_SUDO_FAIL=1 mount_part ext4
+check "sudo als lf-claude scheitert: Ziel abgelehnt (fail closed)" '[[ $RC != 0 && -z $OPTS && $LOG == *"nicht prüfbar"* ]]'
+reset
+CLAUDE_FIND=$'/mnt/lf-target/a\033[2Jb\nc' mount_part ext4
+check "der Pfad im Protokoll ohne Steuerzeichen" '[[ $RC != 0 && $LOG == *"/mnt/lf-target/a?[2Jb?c"* && $LOG != *$'"'"'\033'"'"'* ]]'
+reset
+CLAUDE_FIND=/mnt/lf-target/Daten mount_part ntfs
+check "NTFS: ntfs3 lässt tiefer etwas beschreibbar, Wechsel zu ntfs-3g" '[[ $CALLS == *"ntfs-3g -o"* ]]'
 unset -f target_claude_dirs
 eval "$(sed -n '/^target_claude_dirs() {/,/^}/p' rescue/lib/target.sh)"
 
