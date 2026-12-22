@@ -8,13 +8,17 @@ is_blockdev() { [[ -b $1 ]]; }
 #
 # Maßgeblich ist das eingehängte Live-Medium unter /cdrom: Von ihm läuft das System wirklich.
 # Ist /cdrom kein Gerät mehr (Start "in den RAM"), zählt die Disk, auf der die initrd das geprüfte
-# Live-Medium gefunden hat (LF_BOOT_DISK in /run/lf-boot.env, casper-premount/lf_medium). Erst ohne
-# sie zählt das Label LEUCHTFEUER, und nur, wenn genau eine Disk es trägt. Ein Label kann jeder auf
-# jede Disk schreiben: Eine fremde Disk mit diesem Label gälte sonst als der Stick und ihre
-# Partition LF-DATA als eigener Speicher. Zwei Disks mit dem Label und kein Ergebnis der initrd:
-# kein Boot-Stick (Rückgabe 1). Wer den Stick ausschließen muss, lehnt dann ab (source_ok).
+# Live-Medium gefunden hat (LF_BOOT_DISK in /run/lf-boot.env, casper-premount/lf_medium), aber nur,
+# solange sie oder eine ihrer Partitionen noch die UUID der ISO trägt (LF_ISO_UUID aus derselben
+# Datei). LF_BOOT_DISK ist nur ein Kernelname: Nach "In den RAM laden" darf der Stick abgezogen
+# werden, und eine danach angeschlossene Disk bekommt oft den frei gewordenen Namen. Sie gälte
+# sonst als der Stick (nicht Quelle, nicht Ziel, und ihr LF-DATA als eigener Speicher).
+# Erst ohne das zählt das Label LEUCHTFEUER, und nur, wenn genau eine Disk es trägt. Ein Label
+# kann jeder auf jede Disk schreiben: Eine fremde Disk mit diesem Label gälte sonst als der Stick
+# und ihre Partition LF-DATA als eigener Speicher. Zwei Disks mit dem Label und kein Ergebnis der
+# initrd: kein Boot-Stick (Rückgabe 1). Ob dann ein Stick angeschlossen ist, sagt boot_stick_seen.
 boot_disk() {
-	local dev pk cand disks=() name
+	local dev pk disks=() name uuid
 	dev=$(findmnt -n -o SOURCE /cdrom 2>/dev/null | head -n1)
 	if [[ $dev == /dev/* ]] && is_blockdev "$dev"; then
 		pk=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n1)
@@ -23,20 +27,45 @@ boot_disk() {
 	fi
 	# Die initrd schreibt den Namen der Disk ohne /dev/ (disk_of in lf_medium).
 	name=$(sed -n 's/^LF_BOOT_DISK=\([a-z][a-z0-9]\{0,31\}\)$/\1/p' "$LF_BOOT_ENV" 2>/dev/null | head -n1)
-	if [[ -n $name ]] && is_blockdev "/dev/$name"; then
+	uuid=$(boot_iso_uuid)
+	if [[ -n $name && -n $uuid ]] && is_blockdev "/dev/$name" && tag_disks "UUID=$uuid" | grep -qxF -- "/dev/$name"; then
 		echo "/dev/$name"
 		return 0
 	fi
-	# Die ISO trägt das Label auf der ganzen Disk und auf ihrer ersten Partition. Gezählt werden
-	# deshalb Disks, nicht Geräte.
+	mapfile -t disks < <(tag_disks LABEL=LEUCHTFEUER)
+	((${#disks[@]} == 1)) || return 1
+	echo "${disks[0]}"
+}
+
+# boot_iso_uuid   Die UUID der ISO laut initrd (LF_ISO_UUID in LF_BOOT_ENV), sonst nichts.
+boot_iso_uuid() {
+	sed -n 's/^LF_ISO_UUID=\([0-9-]\{22\}\)$/\1/p' "$LF_BOOT_ENV" 2>/dev/null | head -n1
+}
+
+# tag_disks NAME=WERT   Die Disks (/dev/NAME, je Zeile eine), deren ganze Disk oder eine ihrer
+#   Partitionen dieses Merkmal trägt (blkid -t). Die ISO trägt Label und UUID auf der ganzen Disk
+#   und auf ihrer ersten Partition. Gezählt werden deshalb Disks, nicht Geräte.
+tag_disks() {
+	local cand pk disks=()
 	while IFS= read -r cand; do
 		[[ -n $cand ]] || continue
 		pk=$(lsblk -no PKNAME "$cand" 2>/dev/null | head -n1)
 		[[ -n $pk ]] && cand="/dev/$pk"
 		[[ " ${disks[*]} " == *" $cand "* ]] || disks+=("$cand")
-	done < <(blkid -t LABEL=LEUCHTFEUER -o device 2>/dev/null)
-	((${#disks[@]} == 1)) || return 1
-	echo "${disks[0]}"
+	done < <(blkid -t "$1" -o device 2>/dev/null)
+	((${#disks[@]} == 0)) || printf '%s\n' "${disks[@]}"
+}
+
+# boot_stick_seen   Ist eine Disk angeschlossen, die der Stick sein kann? Das ist jede Disk mit der
+#   UUID der ISO (laut initrd) oder mit dem Label LEUCHTFEUER. Liefert boot_disk nichts, heißt
+#   Rückgabe 0: Ein Stick ist da, aber nicht eindeutig zuzuordnen. Wer ihn ausschließen muss,
+#   lehnt dann ab (source_ok in lf-aufgabe). Rückgabe 1: Kein Stick ist angeschlossen (abgezogen
+#   nach "In den RAM laden"), es gibt nichts auszuschließen.
+boot_stick_seen() {
+	local uuid
+	[[ -n $(tag_disks LABEL=LEUCHTFEUER) ]] && return 0
+	uuid=$(boot_iso_uuid)
+	[[ -n $uuid && -n $(tag_disks "UUID=$uuid") ]]
 }
 
 # Gibt sich beim Start eine weitere Disk als der Stick aus? Das Skript casper-premount/lf_medium

@@ -149,10 +149,14 @@ source_ok() {
 	d=$(disk_of "$1")
 	bd=$(boot_disk 2>/dev/null || true)
 	td=$(target_disk)
-	# Welche Disk der Stick ist, muss feststehen (boot_disk in disks.sh). Sonst könnte Claude eine
-	# Partition des Sticks einhängen, etwa einen unverschlüsselten Speicher mit SSH-Schlüsseln.
-	[[ -n $bd ]] || fail "Der Leuchtfeuer-Stick ist nicht sicher zu erkennen. Ohne das gibt es keine Quelle."
-	[[ $d == "$bd" ]] && fail "$1 liegt auf dem Leuchtfeuer-Stick."
+	# Ist ein Stick angeschlossen, muss feststehen, welche Disk er ist (boot_disk, boot_stick_seen in
+	# disks.sh). Sonst könnte Claude eine Partition des Sticks einhängen, etwa einen unverschlüsselten
+	# Speicher mit SSH-Schlüsseln. Trägt keine Disk die UUID der ISO oder das Label LEUCHTFEUER, ist
+	# der Stick abgezogen (nach "In den RAM laden"), und es gibt nichts auszuschließen.
+	if [[ -z $bd ]] && boot_stick_seen; then
+		fail "Der Leuchtfeuer-Stick ist nicht sicher zu erkennen. Ohne das gibt es keine Quelle."
+	fi
+	[[ -n $bd && $d == "$bd" ]] && fail "$1 liegt auf dem Leuchtfeuer-Stick."
 	[[ -n $td && $d == "$td" ]] && fail "$1 liegt auf dem Ziel. Das Ziel ist keine Quelle."
 	[[ $d =~ ^/dev/(nbd|zram)[0-9]+$ ]] && fail "$1 ist ein Hilfsgerät (nbd, zram), keine Quelle."
 	while IFS= read -r j; do

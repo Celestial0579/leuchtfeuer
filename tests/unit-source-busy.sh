@@ -40,6 +40,8 @@ lsblk() {
 }
 disk_of() { echo "$1"; }
 boot_disk() { echo /dev/sdy; }
+# Ist eine Disk mit UUID oder Label der ISO angeschlossen (boot_stick_seen in disks.sh)? Je nach STICK_DA.
+boot_stick_seen() { ((${STICK_DA:-1})); }
 target_disk() { echo /dev/sdx; }
 fail() { echo "abgelehnt: $*"; exit 2; }
 (exec 3<"$T/sdz2" && exec sleep 300) >/dev/null 2>&1 &
@@ -56,7 +58,11 @@ check "source_ok lehnt nbd (Overlay des Klons) und zram ab" '[[ $( (source_ok /d
 check "eine Disk ohne Schreibzugriff bleibt Quelle" '[[ $( (source_ok "$T/sdz"); echo "rc=$?") == "rc=0" ]]'
 check "der Stick selbst ist keine Quelle" '[[ $( (source_ok /dev/sdy); echo "rc=$?") == *"Leuchtfeuer-Stick"*"rc=2" ]]'
 boot_disk() { return 1; }
-check "ist der Stick nicht sicher zu erkennen, gibt es keine Quelle (fail closed)" '[[ $( (source_ok "$T/sdz"); echo "rc=$?") == *"nicht sicher zu erkennen"*"rc=2" ]]'
+check "ist ein Stick angeschlossen, aber nicht sicher zu erkennen, gibt es keine Quelle (fail closed)" '[[ $( (STICK_DA=1 source_ok "$T/sdz"); echo "rc=$?") == *"nicht sicher zu erkennen"*"rc=2" ]]'
+# In den RAM geladen und der Stick abgezogen: Keine Disk trägt UUID oder Label der ISO. Es gibt
+# nichts auszuschließen, die Quelle gilt (docs/anleitung.md, docs/hardware-pruefung.md).
+check "Stick abgezogen (keine Disk mit UUID oder Label der ISO): die Quelle gilt" '[[ $( (STICK_DA=0 source_ok "$T/sdz"); echo "rc=$?") == "rc=0" ]]'
+check "… die übrigen Prüfungen gelten weiter (nbd)" '[[ $( (STICK_DA=0 source_ok /dev/nbd0); echo "rc=$?") == *"Hilfsgerät"*"rc=2" ]]'
 boot_disk() { echo /dev/sdy; }
 
 echo "Suche ohne stat auf offene Dateien (#95):"

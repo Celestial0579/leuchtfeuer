@@ -49,6 +49,7 @@ mkdir -p "$LF_RUN" "$HOME" "$T/etc-lf"
 #   CDROM         Quelle von /cdrom laut findmnt
 #   BLOCKDEVS     Pfade, die Blockgeräte sind
 #   ISO_LABEL     Geräte mit dem Label LEUCHTFEUER laut blkid, in dieser Reihenfolge
+#   ISO_UUID_DEVS Geräte mit der UUID der ISO (UUID in lf-boot.env) laut blkid
 #   PARTS         Zeilen "PFAD DISK PARTLABEL LABEL TYP": Partitionen und ihr Inhalt laut blkid
 #   HOLDERS       Zeilen "PFAD ELTERN LABEL TYP": Geräte auf einer Partition, etwa der entsperrte
 #                 Speicher (crypt) mit dem Dateisystem darin
@@ -62,6 +63,7 @@ blkid() {
 	local d path disk partlabel label type
 	case "$*" in
 	*LABEL=LEUCHTFEUER*) for d in $ISO_LABEL; do echo "$d"; done ;;
+	*" UUID=${UUID_ISO:-keine} "*) for d in ${ISO_UUID_DEVS:-}; do echo "$d"; done ;;
 	*PARTLABEL=LF-DATA*)
 		while read -r path disk partlabel label type; do
 			[[ $partlabel == LF-DATA ]] && echo "$path"
@@ -306,20 +308,48 @@ ISO_LABEL="/dev/sda2 /dev/sdb /dev/sdb1"
 check "in den RAM geladen, zwei Disks mit dem Label: kein Boot-Stick" '! boot_disk >/dev/null && [[ -z $(boot_disk) ]]'
 CDROM="" ISO_LABEL=""
 check "kein Live-Medium, kein Label: kein Boot-Stick" '! boot_disk >/dev/null'
-# Die initrd nennt die Disk, auf der sie das geprüfte Live-Medium gefunden hat (LF_BOOT_DISK).
+# Die initrd nennt die Disk, auf der sie das geprüfte Live-Medium gefunden hat (LF_BOOT_DISK), und
+# die UUID der ISO (LF_ISO_UUID). Der Name gilt nur, solange diese Disk die UUID noch trägt.
 LF_BOOT_ENV_ALT=$LF_BOOT_ENV
 LF_BOOT_ENV=$T/lf-boot.env
-printf 'LF_BOOT_DEV=/dev/sdb\nLF_BOOT_DISK=sdb\nLF_BOOT_DISKS=2\n' >"$LF_BOOT_ENV"
-CDROM=/dev/shm ISO_LABEL="/dev/sda2 /dev/sdb /dev/sdb1"
+UUID_ISO=2026-12-22-10-00-00-00
+initrd_env() { printf 'LF_BOOT_DEV=/dev/%s1\nLF_BOOT_DISK=%s\nLF_BOOT_DISKS=%s\nLF_ISO_UUID=%s\n' "$1" "$1" "$2" "$UUID_ISO" >"$LF_BOOT_ENV"; }
+initrd_env sdb 2
+CDROM=/dev/shm ISO_LABEL="/dev/sda2 /dev/sdb /dev/sdb1" ISO_UUID_DEVS="/dev/sda2 /dev/sdb /dev/sdb1"
 check "in den RAM geladen, zwei Disks mit dem Label: die Disk laut initrd" '[[ $(boot_disk) == /dev/sdb ]]'
+check "… und ein Stick ist zu sehen" 'boot_stick_seen'
 CDROM=/dev/sdb1
-printf 'LF_BOOT_DISK=sda\n' >"$LF_BOOT_ENV"
+initrd_env sda 1
 check "das eingehängte Live-Medium geht der initrd vor" '[[ $(boot_disk) == /dev/sdb ]]'
 CDROM=/dev/shm
-printf 'LF_BOOT_DISK=sdq\n' >"$LF_BOOT_ENV"
+initrd_env sdq 1
 check "eine Disk laut initrd, die kein Blockgerät ist, zählt nicht" '! boot_disk >/dev/null'
-printf 'LF_BOOT_DISK=../sdb\nLF_BOOT_DISK=/dev/sdb\n' >"$LF_BOOT_ENV"
+printf 'LF_BOOT_DISK=../sdb\nLF_BOOT_DISK=/dev/sdb\nLF_ISO_UUID=%s\n' "$UUID_ISO" >"$LF_BOOT_ENV"
 check "nur ein Name ohne Pfad zählt" '! boot_disk >/dev/null'
+# In den RAM geladen, dann der Stick abgezogen (docs/anleitung.md): Eine neu angeschlossene
+# Kunden-Disk bekommt den frei gewordenen Namen sdb. Sie trägt weder UUID noch Label der ISO.
+initrd_env sdb 1
+ISO_LABEL="" ISO_UUID_DEVS=""
+check "Stick abgezogen, eine Kunden-Disk heißt jetzt wie er: Sie ist nicht der Stick" '! boot_disk >/dev/null && [[ -z $(boot_disk) ]]'
+check "… und kein Stick ist zu sehen (nichts auszuschließen)" '! boot_stick_seen'
+check "… und dort wird kein eigener Speicher gesucht" '[[ -z $(PARTS="/dev/sdb1 /dev/sdb LF-DATA LF-DATA ext4" persist_find) ]]'
+BLOCKDEVS_ALT=$BLOCKDEVS
+BLOCKDEVS="/dev/sr0"
+check "Stick abgezogen und nichts nachgesteckt: kein Boot-Stick, keiner zu sehen" '! boot_disk >/dev/null && ! boot_stick_seen'
+BLOCKDEVS="/dev/sr0 /dev/sdc /dev/sdc1"
+ISO_UUID_DEVS="/dev/sdc /dev/sdc1"
+check "Stick unter neuem Namen (sdc) wieder angesteckt: Name laut initrd gilt nicht" '[[ $(boot_disk) != /dev/sdb ]]'
+ISO_LABEL="/dev/sdc /dev/sdc1"
+check "… das Label einer einzigen Disk gilt: sdc" '[[ $(boot_disk) == /dev/sdc ]]'
+ISO_LABEL="/dev/sda2 /dev/sdc /dev/sdc1"
+check "zwei Disks mit dem Label, keine mit UUID laut initrd: kein Boot-Stick, aber einer zu sehen" '! boot_disk >/dev/null && boot_stick_seen'
+ISO_LABEL=""
+check "nur die UUID der ISO, ohne Label: ein Stick ist zu sehen" 'boot_stick_seen'
+printf 'LF_BOOT_DISK=sdb\n' >"$LF_BOOT_ENV"
+BLOCKDEVS=$BLOCKDEVS_ALT
+ISO_LABEL="/dev/sda2 /dev/sdb /dev/sdb1" ISO_UUID_DEVS="/dev/sdb /dev/sdb1"
+check "ohne UUID in lf-boot.env gilt der Name nicht" '! boot_disk >/dev/null'
+BLOCKDEVS=$BLOCKDEVS_ALT
 LF_BOOT_ENV=$LF_BOOT_ENV_ALT
 
 # ---------------------------------------------------------------------------
