@@ -484,7 +484,7 @@ image_pick_part() {
 # Schreibrecht für Gruppe und andere (auch nicht für lf-claude) und keine Capabilities
 # (security.capability, nur mit -X von Belang). Kein Wort enthält ein Leerzeichen: Der Assistent
 # gibt die Optionen als Text in das Fenster lf-kopie.
-RSYNC_SAFE=(--no-devices --no-specials --no-owner --no-group --chmod=ug-s,go-w --filter=-x_security.capability)
+RSYNC_SAFE=(--no-devices --no-specials --no-owner --no-group "--chmod=ug-s,go-w" --filter=-x_security.capability)
 
 # copy_sanitize ORDNER   Macht eine Kopie, die nicht über rsync mit RSYNC_SAFE entstand, so harmlos wie
 #   eine mit RSYNC_SAFE. Der Midnight Commander kopiert als root und erhält dabei Besitzer, Setuid und
