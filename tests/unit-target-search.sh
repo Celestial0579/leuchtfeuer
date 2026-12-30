@@ -89,6 +89,9 @@ sudo() {
 		rm -f "$T/ro/$name"
 		echo "setrw $name" >>"$T/events"
 		;;
+	# Claude (lf-claude) kann nirgends auf dem Ziel schreiben: "test -w" scheitert, die Suche findet
+	# nichts. Was sonst geschieht, prüft unit-target-mount.sh.
+	"-u lf-claude") [[ " $* " != *" test -w "* ]] ;;
 	mount\ * | ntfs-3g\ *) kernel_mount "$@" ;;
 	umount\ *)
 		((UMOUNT_OK)) || return 32
