@@ -2993,7 +2993,17 @@ check "Image: eine eigene Datei setzt den Merker beim Start auf 2, keine andere 
 check "lf-freigabe und claude.sh lesen denselben Merker, claude.sh nur mit read in seinem Prozess, lf-freigabe schreibt ihn nur in mark_grant" '[[ $(sed -n "s/^MERKER=//p" rescue/bin/lf-freigabe) == /proc/sys/kernel/unprivileged_bpf_disabled && $(sed -n "s/^CLAUDE_FREIGABE_MERKER=//p" rescue/lib/claude.sh) == /proc/sys/kernel/unprivileged_bpf_disabled ]] && grep -qxF "	{ read -r v <\"\$CLAUDE_FREIGABE_MERKER\"; } 2>/dev/null" rescue/lib/claude.sh && [[ $(grep -v "^[[:space:]]*#" rescue/lib/claude.sh | grep -c "CLAUDE_FREIGABE_MERKER") == 2 && $(grep -v "^[[:space:]]*#" rescue/bin/lf-freigabe | grep -c ">\"\$MERKER\"") == 1 ]] && grep -qxF "	{ echo 1 >\"\$MERKER\"; } 2>/dev/null" rescue/bin/lf-freigabe && ! grep -q "/proc/sys/kernel/unprivileged_bpf_disabled" rescue/lf'
 check "lf-freigabe und claude.sh prüfen dieselben Pfade auf Einhängungen, lf-freigabe in granted_since_boot vor dem Merker" '[[ $(sed -n "s/^MERKER_MOUNTS=(\(.*\))$/\1/p" rescue/bin/lf-freigabe) == "/proc/sys /proc/sys/kernel \"\$MERKER\"" && $(sed -n "s/^CLAUDE_FREIGABE_EINHAENGUNGEN=(\(.*\))$/\1/p" rescue/lib/claude.sh) == "/proc/sys /proc/sys/kernel /proc/sys/kernel/unprivileged_bpf_disabled" ]] && [[ $(sed -n "/^granted_since_boot() {$/,/^}$/p" rescue/bin/lf-freigabe | sed -n 3p) == "	proc_view_changed && return 0" ]]'
 check "claude.sh liest Einhängungen und die eigene PID nur mit read in einem Fork, ohne neues Programm" 'b=$(sed -n "/^claude_freigabe_eingehaengt() ($/,/^)$/p" rescue/lib/claude.sh); [[ -n $b ]] && grep -qxF "	{ read -r i _ <\"\$CLAUDE_FREIGABE_PROC/self/stat\"; } 2>/dev/null" <<<"$b" && grep -qxF "		done <\"\$CLAUDE_FREIGABE_PROC/self/mountinfo\"" <<<"$b" && ! grep -qE "\\\$\\([^(]|\`|awk|sed|grep|cat |stat |findmnt" <<<"$b"'
-check "das Menü merkt sich Freigaben nur in seinem Prozess: Zustand direkt, nie aus der Umgebung, nach dem eigenen Freischalten und nach dem Ende ohne Timer (GHSA-874q-q3v7-m56v)" '[[ $(grep -c "^	claude_freigabe_zustand >/dev/null$" rescue/lib/claude.sh) == 3 && $(grep -c "\$(claude_freigabe_zustand)" rescue/lib/claude.sh) == 1 && $(grep -c "^CLAUDE_FREIGABE_GESEHEN=" rescue/lib/claude.sh) == 1 ]] && grep -qx "CLAUDE_FREIGABE_GESEHEN=0" rescue/lib/claude.sh && grep -qxF "	((rc == 0)) && CLAUDE_FREIGABE_GESEHEN=1" rescue/lib/claude.sh && grep -qxF "		claude_freigabe_zustand >/dev/null" rescue/lf && grep -qxF "		hint=\$(claude_freigabe_hinweis \"\$CLAUDE_FREIGABE_STAND\")" rescue/lf && [[ $(grep -cE "^	+CLAUDE_FREIGABE_GESEHEN=1$" rescue/lf) == 2 ]]'
+# zustand_direkt   Fragt jede dieser Funktionen claude_freigabe_zustand direkt, und keine andere? In
+#   $( … ) merkte sich ihr Prozess die Freigabe nicht. claude_cli_frei läuft im Hintergrundprozess der
+#   Aktualisierung und merkt sie sich dort bis zu deren Ende.
+zustand_direkt() {
+	local f
+	for f in claude_startbar claude_freigabe_menu claude_freigabe_beenden claude_cli_frei; do
+		sed -n "/^$f() {$/,/^}$/p" rescue/lib/claude.sh | grep -qxF "	claude_freigabe_zustand >/dev/null" || return 1
+	done
+	[[ $(grep -c "^	claude_freigabe_zustand >/dev/null$" rescue/lib/claude.sh) == 4 ]]
+}
+check "das Menü merkt sich Freigaben nur in seinem Prozess: Zustand direkt, nie aus der Umgebung, nach dem eigenen Freischalten und nach dem Ende ohne Timer (GHSA-874q-q3v7-m56v)" 'zustand_direkt && [[ $(grep -c "\$(claude_freigabe_zustand)" rescue/lib/claude.sh) == 1 && $(grep -c "^CLAUDE_FREIGABE_GESEHEN=" rescue/lib/claude.sh) == 1 ]] && grep -qx "CLAUDE_FREIGABE_GESEHEN=0" rescue/lib/claude.sh && grep -qxF "	((rc == 0)) && CLAUDE_FREIGABE_GESEHEN=1" rescue/lib/claude.sh && grep -qxF "		claude_freigabe_zustand >/dev/null" rescue/lf && grep -qxF "		hint=\$(claude_freigabe_hinweis \"\$CLAUDE_FREIGABE_STAND\")" rescue/lf && [[ $(grep -cE "^	+CLAUDE_FREIGABE_GESEHEN=1$" rescue/lf) == 2 ]]'
 check "Selbsttest der ISO: Merker vor dem Freischalten 2, danach und nach dem Ablauf 1, nur gelesen" 'grep -qF "echo \"LF-SELFTEST: Freigabe: Merker im Kernel vor dem Freischalten 2, danach bis zum Neustart 1 (kernel.unprivileged_bpf_disabled)\"" rescue/lf && grep -qxF "	if [[ \$m0 == 2 && \$m1 == 1 && \$m2 == 1 ]]; then" rescue/lf && [[ $(grep -c "m[012]=\$(claude_freigabe_merker)" rescue/lf) == 3 ]]'
 check "Hardware-Prüfung: der Selbsttest zeigt den Merker, wie im Code" 'grep -qF "\`LF-SELFTEST: Freigabe: Merker im Kernel vor dem Freischalten 2, danach bis zum Neustart 1 (kernel.unprivileged_bpf_disabled)\`" docs/hardware-pruefung.md'
 check "Selbsttest der ISO: während der Freigabe prüft er, dass das Menü (rescue) ihre Regel sieht (#128)" 'grep -qF "echo \"LF-SELFTEST: Freigabe: das Menü (rescue) sieht die Regel der Freigabe\"" rescue/lf && grep -qxF "		if sudo -u rescue -H -n test -e /etc/sudoers.d/lf-claude-freigabe </dev/null; then" rescue/lf'
@@ -3168,20 +3178,35 @@ assistent "$NN" claude_freigabe_hinweis
 check "Hinweis im Hauptmenü: Neustart nötig, Claude bis dahin gesperrt, wie ausschalten" '[[ $(cat "$T/assistent.out") == "ACHTUNG: Neustart nötig (letzte Freigabe bis 20:30). Claude bleibt bis dahin gesperrt. Ausschalten: Netzschalter gedrückt halten, bis das Gerät aus ist" ]]'
 assistent aus claude_freigabe_hinweis
 check "…: ohne Freigabe kein Hinweis" '[[ ! -s $T/assistent.out ]]'
-# claude_update_bg startet claude_as im Hintergrund: höchstens 5 s darauf warten.
+# claude_update_bg lädt im Hintergrund als Assistent. Als Erstes fragt es die CLI der ISO als lf-claude
+# nach ihrer Fassung. Die Attrappe nennt keine, damit endet der Lauf vor dem ersten Download. Höchstens
+# 5 s darauf warten. Die Sperrdatei liegt in $LF_RUN, den legt sonst common.sh an. Ohne ihn liefe nie
+# etwas an, und die Prüfungen danach, dass nichts läuft, belegten nichts.
+mkdir -p "$T/lf-run"
 warte_als_claude() {
 	local i
 	for ((i = 0; i < 50; i++)); do
-		grep -q "^als-claude " "$T/assistent" && return 0
+		grep -qx "als-claude /usr/local/lib/lf/claude-cli --version" "$T/assistent" && return 0
 		sleep 0.1
 	done
 	return 1
 }
 assistent aus claude_update_bg
-check "Aktualisierung der CLI ohne Freigabe seit dem Start: läuft als lf-claude wie bisher" 'warte_als_claude'
+check "Aktualisierung der CLI ohne Freigabe seit dem Start: läuft an" 'warte_als_claude'
 assistent "$NN" claude_update_bg
 sleep 1
 check "…: nach einer Freigabe nicht, bis zum Neustart läuft nichts als lf-claude" '[[ ! -s $T/assistent ]]'
+# frei_folge   claude_cli_frei vor, während und nach einer Freigabe, in einem Prozess wie dem der
+#   Aktualisierung. lf-freigabe sagt am Ende wieder aus.
+frei_folge() {
+	local s
+	for s in aus "an bis 20:30" aus; do
+		printf '%s\n' "$s" >"$T/st"
+		if claude_cli_frei; then echo frei; else echo gesperrt; fi >>"$T/assistent"
+	done
+}
+assistent aus frei_folge
+check "…: kam während der Aktualisierung eine Freigabe, schreibt sie auch danach nichts mehr auf den Speicher" '[[ $(folge_a) == "frei gesperrt gesperrt " ]]'
 check "der Freigabe-Dialog sagt vorher, dass Leuchtfeuer am Ende auch Claude beendet und Claude erst nach einem Neustart wieder startet" 'grep -qF "Am Ende der Freigabe beendet Leuchtfeuer, was Claude damit als root gestartet hat, auch mitten im Schreiben, und dann Claude selbst. Claude startet erst nach einem Neustart wieder:" rescue/lib/claude.sh'
 # Der Merker im Kernel, gelesen im Menü selbst (GHSA-874q-q3v7-m56v): Sagt lf-freigabe "aus", obwohl er
 # eine Freigabe seit dem Start zeigt, gilt das wie nach einer Freigabe.
